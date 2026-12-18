@@ -53,11 +53,15 @@ pub fn viewer_exe() -> Option<std::path::PathBuf> {
 /// Launch the viewer app on this PC so the connection can be tried right away.
 pub fn open_viewer_app(state: &mut State) {
     match viewer_exe() {
-        Some(path) => match std::process::Command::new(&path).spawn() {
+        Some(path) => match std::process::Command::new(&path)
+            .env("DISPLAY_CONSOLE_PORT", active_tcp_port().to_string())
+            .spawn()
+        {
             Ok(_) => {
-                state.notice = Some(Notice::ok(
-                    "Display Viewer is opening. Click Scan for consoles there, pick this PC, then Connect.",
-                ));
+                state.notice = Some(Notice::ok(format!(
+                    "Display Viewer is opening for port {}. Click Scan for consoles, pick this PC, then Connect.",
+                    active_tcp_port()
+                )));
             }
             Err(e) => {
                 state.notice = Some(Notice::error(format!(
@@ -105,7 +109,10 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
                     ui,
                     "VIEWER CLIENT",
                     "Display Viewer",
-                    "Auto-discover on UDP 28253 or enter IP",
+                    &format!(
+                        "Auto-discover on UDP {} or enter IP",
+                        crate::protocol::DISCOVERY_PORT
+                    ),
                     true,
                 );
             });
@@ -132,7 +139,10 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
                 ui,
                 "VIEWER CLIENT",
                 "Display Viewer",
-                "Auto-discover on UDP 28253 or enter IP",
+                &format!(
+                    "Auto-discover on UDP {} or enter IP",
+                    crate::protocol::DISCOVERY_PORT
+                ),
                 true,
             );
         }

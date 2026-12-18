@@ -1,6 +1,6 @@
 # HKM DISPLAY CONSOLE — Architecture & Mechanics Reference
 
-Version: **1.0.0** · Protocol: **`display-console-1`** · Android Package: **`com.displayconsole.viewer`**
+Version: **1.0.1** · Protocol: **`display-console-1`** · Android Package: **`com.displayconsole.viewer`**
 
 This document describes the architecture, wire protocol, persistence schema, brand theme, animation primitives, validation rules, and update-release configuration of **HKM DISPLAY CONSOLE** and its companion **Display Viewer** (Windows desktop and Android).
 
@@ -14,7 +14,7 @@ This document describes the architecture, wire protocol, persistence schema, bra
 | `display-viewer` | `src/viewer_main.rs` | Desktop viewer client with async LAN discovery and off-thread JPEG decoding |
 | `display_console` library | `src/lib.rs` | Shared `backend`, `db`, `model`, `protocol`, `theme`, and `widgets` modules |
 | `integration_test` | `src/bin/integration_test.rs` | End-to-end TCP server test (bad password rejection, auth, session, frame, stats ack, clean `Bye`) |
-| Android `Display Viewer` | `android/` | Zero-dependency Java viewer (`minSdk 24`, `targetSdk 34`) packaged into `android/dist/DisplayViewer-1.0.0.apk` |
+| Android `Display Viewer` | `android/` | Zero-dependency Java viewer (`minSdk 24`, `targetSdk 34`) packaged into `android/dist/DisplayViewer-1.0.1.apk` |
 
 ### CLI Flags
 
@@ -25,7 +25,7 @@ This document describes the architecture, wire protocol, persistence schema, bra
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DISPLAY_CONSOLE_PORT` | `28252` | Override TCP streaming port (e.g., for isolated local tests) |
+| `DISPLAY_CONSOLE_PORT` | `29452` | Override preferred TCP streaming port (auto-falls back to the next free port if busy) |
 | `HKM_CONSOLE_DATA_DIR` | current working directory | Override SQLite database and diagnostic export directory |
 | `HKM_UPDATE_URL` | `https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt` | Override update-check endpoint |
 
@@ -33,12 +33,12 @@ This document describes the architecture, wire protocol, persistence schema, bra
 
 ## 2. Wire Protocol (`display-console-1`)
 
-Transport: newline-delimited JSON over TCP port **28252**; UDP discovery announcements broadcast to `255.255.255.255:28253` and local loopback `127.0.0.1:28253` every 2 seconds while discovery is enabled.
+Transport: newline-delimited JSON over TCP port **29452** (with automatic fallback to `preferred+1..=preferred+30` or an OS-assigned port if busy); UDP discovery announcements broadcast to `255.255.255.255:29453` and local loopback `127.0.0.1:29453` every 2 seconds while discovery is enabled.
 
 Announcement format:
 
 ```text
-DISPLAY-CONSOLE v1.0.0 host=<HOSTNAME> ip=<IPV4> port=<TCP_PORT>
+DISPLAY-CONSOLE v1.0.1 host=<HOSTNAME> ip=<IPV4> port=<BOUND_TCP_PORT>
 ```
 
 ### Message Types
@@ -82,8 +82,8 @@ Flushing to SQLite is fingerprint-gated so idle UI frames perform no unnecessary
 
 | Setting | Default / Range | Notes |
 | --- | --- | --- |
-| TCP Stream Port | `28252` | Overrideable via `DISPLAY_CONSOLE_PORT` |
-| UDP Discovery Port | `28253` | LAN broadcast + loopback |
+| TCP Stream Port | `29452` | Auto-fallback to next free port if busy; overrideable via `DISPLAY_CONSOLE_PORT` |
+| UDP Discovery Port | `29453` | LAN broadcast + loopback announcing actual bound TCP port |
 | Wall Index Max | `100` | Valid video wall slots |
 | Default Wall Resolution | `3840 x 2160` @ `60 fps` | FPS options: `60`, `30` |
 | Connection Loss Delay | `45,000 ms` (`45 s`) | Validated integer input |
@@ -134,7 +134,7 @@ Palette: **HKM Cobalt & Midnight Slate Blue** (`src/theme.rs` and `android/app/s
 
 ## 6. Updates & Releases
 
-- Source of truth version file: [`version.txt`](version.txt) (`1.0.0`)
+- Source of truth version file: [`version.txt`](version.txt) (`1.0.1`)
 - Default update check URL: `https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt`
 - Also supports GitHub Releases JSON payloads (`tag_name`, `html_url`), e.g. `https://api.github.com/repos/abazion6-maker/display-console/releases/latest` via `HKM_UPDATE_URL`.
 - When a newer semantic version is found, the footer surfaces **Update \<ver\> ready** and opens the matching release page at `https://github.com/abazion6-maker/display-console/releases/tag/v<ver>` (or the payload's `html_url`).

@@ -1,5 +1,5 @@
 //! Backend: real machine data (hostname, network adapters, IP addresses),
-//! the TCP server on port 28252 with the viewer protocol, discovery
+//! the TCP server (default port 29452 with auto-fallback), discovery
 //! announcements, shared screen capture streaming and update checking.
 
 use crate::protocol::Message;
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "1.0.1";
 
 /// Timestamp helper (YYYY-MM-DD HH:MM:SS local time).
 pub fn now_stamp() -> String {
@@ -30,7 +30,7 @@ pub fn hostname() -> String {
 }
 
 /// Real network adapters as tuples: (name, description, IPv4, speed Mbps,
-/// interface type). Mirrors `SCNetworkInterface.Enumerate`.
+/// interface type).
 pub fn enumerate_adapters() -> Vec<(String, String, String, u32, String)> {
     let mut out = Vec::new();
     if let Ok(interfaces) = get_adapters_impl() {
@@ -175,10 +175,9 @@ pub fn primary_ipv4() -> String {
         .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
-/// Active TCP connections on the configured console port (established state),
-/// mirroring `SCNetworkInterface.ActiveTCPConnectionUpdate`.
+/// Active TCP connections on the live console port (established state).
 pub fn active_connections() -> Vec<(String, String)> {
-    let suffix = format!(":{}", crate::protocol::tcp_port());
+    let suffix = format!(":{}", crate::protocol::active_tcp_port());
     let mut out = Vec::new();
     if let Ok(list) = get_active_tcp_impl(&suffix) {
         for (remote, local) in list {
@@ -486,12 +485,17 @@ pub struct ServerHandle {
     /// Current encryption password (shared with the UI so the viewer
     /// handshake always matches what the user set).
     pub password: Arc<Mutex<String>>,
+    /// Actual TCP port bound by the listener (may differ from preferred when auto-switched).
+    pub bound_port: u16,
+    /// Set when the preferred port was already occupied and startup auto-switched.
+    pub auto_switched_from: Option<u16>,
 }
 
 impl ServerHandle {
     pub fn stop(&self) {
         self.stop.store(1, Ordering::Relaxed);
         self.online.store(0, Ordering::Relaxed);
+        crate::protocol::set_bound_tcp_port(0);
         let mut s = self.shared.inner.lock().unwrap();
         s.running = false;
     }
@@ -514,7 +518,42 @@ impl ServerHandle {
     }
 }
 
-/// Start the TCP listener on port 28252 with default flags (used by integration tests).
+/// Bind `preferred` TCP port, automatically falling back to the next free port
+/// in `preferred+1..=preferred+30` (or an OS-assigned ephemeral port) if busy.
+pub fn bind_with_fallback(preferred: u16) -> Result<(TcpListener, u16, Option<u16>), String> {
+    let mut last_err = None;
+    let max_offset = 30u16;
+    for offset in 0..=max_offset {
+        let Some(candidate) = preferred.checked_add(offset) else {
+            break;
+        };
+        match TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), candidate)) {
+            Ok(listener) => {
+                let switched = if offset == 0 { None } else { Some(preferred) };
+                return Ok((listener, candidate, switched));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                last_err = Some(e);
+                continue;
+            }
+            Err(e) => return Err(format!("bind {candidate}: {e}")),
+        }
+    }
+    let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
+        .map_err(|e| {
+            let prev = last_err
+                .map(|p| format!(" (preferred {preferred}: {p})"))
+                .unwrap_or_default();
+            format!("bind fallback port: {e}{prev}")
+        })?;
+    let actual = listener
+        .local_addr()
+        .map(|a| a.port())
+        .map_err(|e| format!("local_addr: {e}"))?;
+    Ok((listener, actual, Some(preferred)))
+}
+
+/// Start the TCP listener (default port 29452 with automatic free-port fallback).
 pub fn start_server(
     shared: ServerShared,
     password: Arc<Mutex<String>>,
@@ -531,9 +570,9 @@ pub fn start_server_with_config(
     initial_require_password: bool,
     initial_discovery: bool,
 ) -> Result<ServerHandle, String> {
-    let port = crate::protocol::tcp_port();
-    let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))
-        .map_err(|e| format!("bind {port}: {e}"))?;
+    let preferred = crate::protocol::tcp_port();
+    let (listener, bound_port, auto_switched_from) = bind_with_fallback(preferred)?;
+    crate::protocol::set_bound_tcp_port(bound_port);
     let stop = Arc::new(AtomicU64::new(0));
     let discovery = Arc::new(AtomicU64::new(if initial_discovery { 1 } else { 0 }));
     let online = Arc::new(AtomicU64::new(if initial_online { 1 } else { 0 }));
@@ -550,6 +589,8 @@ pub fn start_server_with_config(
         online: online.clone(),
         require_password: require_password.clone(),
         password: password.clone(),
+        bound_port,
+        auto_switched_from,
     };
 
     let broadcaster = Arc::new(FrameBroadcaster::new());
@@ -609,7 +650,7 @@ pub fn start_server_with_config(
                 break;
             }
             if discovery.load(Ordering::Relaxed) == 1 {
-                announce();
+                announce(bound_port);
             }
             thread::sleep(Duration::from_secs(2));
         })
@@ -618,17 +659,16 @@ pub fn start_server_with_config(
     Ok(handle)
 }
 
-fn announce() {
+fn announce(bound_port: u16) {
     use std::net::UdpSocket;
     let Ok(sock) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)) else {
         return;
     };
     sock.set_broadcast(true).ok();
     let text = format!(
-        "DISPLAY-CONSOLE v{APP_VERSION} host={} ip={} port={}",
+        "DISPLAY-CONSOLE v{APP_VERSION} host={} ip={} port={bound_port}",
         hostname(),
         primary_ipv4(),
-        crate::protocol::tcp_port()
     );
     let _ = sock.send_to(
         text.as_bytes(),
@@ -1207,5 +1247,18 @@ mod tests {
                 format!("{RELEASES_PAGE_URL}/tag/v1.1.0")
             ))
         );
+    }
+
+    #[test]
+    fn bind_with_fallback_skips_occupied_port() {
+        let blocker = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0))
+            .expect("bind blocker");
+        let busy_port = blocker.local_addr().unwrap().port();
+        let (fallback, actual, switched_from) =
+            bind_with_fallback(busy_port).expect("fallback should succeed");
+        assert_ne!(actual, busy_port);
+        assert_eq!(switched_from, Some(busy_port));
+        drop(fallback);
+        drop(blocker);
     }
 }

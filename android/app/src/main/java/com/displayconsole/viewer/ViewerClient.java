@@ -26,10 +26,10 @@ import java.util.Map;
  * running console server.
  */
 public final class ViewerClient {
-    public static final int TCP_PORT = 28252;
-    public static final int DISCOVERY_PORT = 28253;
+    public static final int TCP_PORT = 29452;
+    public static final int DISCOVERY_PORT = 29453;
     public static final String PROTOCOL = "display-console-1";
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.0.1";
 
     public interface Listener {
         void onStage(String stage, String message);
@@ -136,7 +136,7 @@ public final class ViewerClient {
     }
 
     /**
-     * Resolve a manually typed address ("192.168.1.20", "192.168.1.20:28252",
+     * Resolve a manually typed address ("192.168.1.20", "192.168.1.20:29452",
      * "my-pc" or "my-pc.local"). Call off the UI thread.
      */
     public static ConsoleInfo fromManualAddress(String raw, int defaultPort) throws UnknownHostException {

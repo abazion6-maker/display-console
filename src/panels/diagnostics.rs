@@ -371,7 +371,7 @@ fn security_tab(ui: &mut Ui) {
         }
         hint_text(
             ui,
-            "If Display Viewer cannot connect over LAN, allow HKM DISPLAY CONSOLE on TCP 28252 and UDP 28253 in Windows Firewall.",
+            "If Display Viewer cannot connect over LAN, allow HKM DISPLAY CONSOLE on TCP 29452 (or the active port shown in Connect Viewer) and UDP 29453 in Windows Firewall.",
         );
     });
 }

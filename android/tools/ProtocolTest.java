@@ -60,17 +60,17 @@ public final class ProtocolTest {
         java.lang.reflect.Method pa = ViewerClient.class.getDeclaredMethod("parseAnnouncement", String.class, java.net.InetAddress.class);
         pa.setAccessible(true);
         ViewerClient.ConsoleInfo info = (ViewerClient.ConsoleInfo) pa.invoke(null,
-                "DISPLAY-CONSOLE v1.0.0 host=DESKTOP-1 ip=192.168.1.20 port=28252", null);
-        check(info != null && "192.168.1.20".equals(info.ip) && info.port == 28252 && "1.0.0".equals(info.version)
+                "DISPLAY-CONSOLE v1.0.1 host=DESKTOP-1 ip=192.168.1.20 port=29452", null);
+        check(info != null && "192.168.1.20".equals(info.ip) && info.port == 29452 && "1.0.1".equals(info.version)
                 && "DESKTOP-1".equals(info.host) && info.name.contains("192.168.1.20"), "announcement parsing");
 
         System.out.println("== manual address parsing ==");
-        ViewerClient.ConsoleInfo a1 = ViewerClient.fromManualAddress("127.0.0.1", 28252);
-        check("127.0.0.1".equals(a1.ip) && a1.port == 28252, "plain IPv4");
-        ViewerClient.ConsoleInfo a2 = ViewerClient.fromManualAddress("http://127.0.0.1:28272/some/path", 28252);
+        ViewerClient.ConsoleInfo a1 = ViewerClient.fromManualAddress("127.0.0.1", 29452);
+        check("127.0.0.1".equals(a1.ip) && a1.port == 29452, "plain IPv4");
+        ViewerClient.ConsoleInfo a2 = ViewerClient.fromManualAddress("http://127.0.0.1:28272/some/path", 29452);
         check("127.0.0.1".equals(a2.ip) && a2.port == 28272, "URL with port");
-        ViewerClient.ConsoleInfo a3 = ViewerClient.fromManualAddress("localhost", 28252);
-        check(a3.port == 28252 && a3.ip != null && !a3.ip.isEmpty(), "hostname lookup");
+        ViewerClient.ConsoleInfo a3 = ViewerClient.fromManualAddress("localhost", 29452);
+        check(a3.port == 29452 && a3.ip != null && !a3.ip.isEmpty(), "hostname lookup");
 
         String live = null;
         boolean doDiscover = false;
@@ -90,7 +90,7 @@ public final class ProtocolTest {
             System.out.println("== live console test: " + live + " ==");
             String[] parts = live.split(":", 3);
             String host = parts[0];
-            int port = parts.length > 1 ? Integer.parseInt(parts[1]) : 28252;
+            int port = parts.length > 1 ? Integer.parseInt(parts[1]) : 29452;
             String password = parts.length > 2 ? parts[2] : "";
             runLive(host, port, password, 3);
             if (failures == 0) {

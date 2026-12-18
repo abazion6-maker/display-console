@@ -2,7 +2,7 @@
 
 //! Display Viewer — desktop viewer client for HKM DISPLAY CONSOLE.
 //!
-//! Discovers HKM DISPLAY CONSOLE hosts on the LAN (UDP 28253, TCP 28252),
+//! Discovers HKM DISPLAY CONSOLE hosts on the LAN (UDP 29453, TCP 29452),
 //! authenticates with an optional 8-character access code, and renders the
 //! streamed desktop frames in real time.
 

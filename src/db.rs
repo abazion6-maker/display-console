@@ -498,7 +498,7 @@ mod tests {
             ip: "192.168.1.44".to_string(),
             hostname: "Pixel-9".to_string(),
             remote_addr: "192.168.1.44:50000".to_string(),
-            local_addr: "192.168.1.10:28252".to_string(),
+            local_addr: "192.168.1.10:29452".to_string(),
             target_id: "T1".to_string(),
             adapter_luid: "0x1".to_string(),
             encoding: EncodingType::Hardware,

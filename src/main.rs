@@ -163,7 +163,15 @@ impl ConsoleApp {
             state.encryption_enabled,
             state.effective_server_running() && state.lan_enabled,
         ) {
-            Ok(handle) => (Some(handle), None),
+            Ok(handle) => {
+                if let Some(orig) = handle.auto_switched_from {
+                    state.notice = Some(model::Notice::ok(format!(
+                        "Port {orig} was busy — auto-switched HKM DISPLAY CONSOLE to free port {}.",
+                        handle.bound_port
+                    )));
+                }
+                (Some(handle), None)
+            }
             Err(e) => {
                 eprintln!("HKM DISPLAY CONSOLE server could not start: {e}");
                 (None, Some(e))

@@ -193,7 +193,7 @@ impl ViewerApp {
         if text.is_empty() {
             self.state = ConnState::Failed;
             self.status =
-                "Enter the Console address (for example 192.168.1.20 or 192.168.1.20:28252)."
+                "Enter the Console address (for example 192.168.1.20 or 192.168.1.20:29452)."
                     .to_string();
             return;
         }
@@ -695,7 +695,7 @@ impl ViewerApp {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.manual_addr)
                             .desired_width(180.0)
-                            .hint_text("192.168.1.20 or 192.168.1.20:28252"),
+                            .hint_text("192.168.1.20 or 192.168.1.20:29452"),
                     );
                     if crate::widgets::action_button(ui, "Use address").clicked()
                         || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))

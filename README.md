@@ -3,7 +3,7 @@
 **HKM DISPLAY CONSOLE** is a multi-display streaming console and video wall studio built with Rust (`eframe`/`egui`), accompanied by **Display Viewer** clients for Windows desktops and Android phones/tablets.
 
 - **Repository:** <https://github.com/abazion6-maker/display-console>
-- **Direct APK download:** <https://github.com/abazion6-maker/display-console/raw/main/android/dist/DisplayViewer-1.0.0.apk>
+- **Direct APK download:** <https://github.com/abazion6-maker/display-console/raw/main/android/dist/DisplayViewer-1.0.1.apk>
 - **Release notes:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · **Version file:** [version.txt](version.txt)
 
 | Dashboard & Control | Connect Viewer | Display Viewer |
@@ -12,13 +12,13 @@
 
 ## Install the Android viewer (APK)
 
-1. Download **[android/dist/DisplayViewer-1.0.0.apk](android/dist/DisplayViewer-1.0.0.apk)** to your Android phone or tablet.
+1. Download **[android/dist/DisplayViewer-1.0.1.apk](android/dist/DisplayViewer-1.0.1.apk)** to your Android phone or tablet.
 2. Open the file. If Android asks, allow "Install unknown apps" for the app you opened it with (Files/Chrome), then tap **Install**.
 3. Connect the phone to the **same Wi-Fi network** as the PC running **HKM DISPLAY CONSOLE**.
 4. On the PC, open **HKM DISPLAY CONSOLE** and keep **Sharing ON**. The IPv4 address, TCP port, and optional 8-character access code appear on the **Connect Viewer** page.
 5. Open **Display Viewer** on the phone, tap **Scan for consoles** (or enter the PC's address and tap **Use address**), enter the access code only if password protection is ON, and tap **Connect**. Tap the video frame to hide/show the controls.
 
-Requirements: Android 7.0 (API 24) or newer. Package `com.displayconsole.viewer`, version `1.0.0`.
+Requirements: Android 7.0 (API 24) or newer. Package `com.displayconsole.viewer`, version `1.0.1`.
 
 ## Run the desktop apps
 
@@ -34,11 +34,11 @@ CLI helpers:
 
 - `display-console --screenshot out.png --page control --no-tour` captures a page screenshot and exits.
 - `display-viewer --screenshot out.png` captures the viewer window and exits.
-- `display-viewer --connect 192.168.1.20:28252 --password A1B2C3D4` connects directly on launch.
+- `display-viewer --connect 192.168.1.20:29452 --password A1B2C3D4` connects directly on launch.
 
 Environment overrides:
 
-- `DISPLAY_CONSOLE_PORT` overrides TCP port `28252`.
+- `DISPLAY_CONSOLE_PORT` overrides preferred TCP port `29452` (startup automatically falls back to the next free port if busy).
 - `HKM_CONSOLE_DATA_DIR` overrides the SQLite database & diagnostics export folder.
 - `HKM_UPDATE_URL` overrides the release update endpoint (default: `https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt`).
 
@@ -72,7 +72,7 @@ python scripts\make_icons.py
 powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1 -Sdk "C:\path\to\android-sdk"
 ```
 
-Output: `android/dist/DisplayViewer-1.0.0.apk`, signed with `android/keystore/display-viewer.jks` (alias/password `displayviewer`; replace with your own private key for public store distribution).
+Output: `android/dist/DisplayViewer-1.0.1.apk`, signed with `android/keystore/display-viewer.jks` (alias/password `displayviewer`; replace with your own private key for public store distribution).
 
 ## Status & Verification
 

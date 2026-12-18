@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub const TCP_PORT: u32 = 28252;
+pub const TCP_PORT: u32 = 29452;
 pub const APP_VERSION: &str = crate::backend::APP_VERSION;
 pub const WALL_INDEX_MAX: u32 = 100;
 pub const DEFAULT_WALL_WIDTH: u32 = 3840;
@@ -16,7 +16,7 @@ pub const DIAGNOSTIC_DURATION: Duration = Duration::from_secs(5);
 pub const SWITCH_DURATION: Duration = Duration::from_secs(5);
 
 pub fn active_tcp_port() -> u16 {
-    crate::protocol::tcp_port()
+    crate::protocol::active_tcp_port()
 }
 
 /// Where the app stores its data (SQLite DB + exports). Uses `HKM_CONSOLE_DATA_DIR`
@@ -669,8 +669,8 @@ pub struct State {
     pub tour_step: usize,
     pub tour_done: bool,
 
-    /// Set when the TCP listener could not bind (for example, another program
-    /// already uses port 28252). Shown on the Connect a Viewer page.
+    /// Set when the TCP listener could not bind even after free-port fallback.
+    /// Shown on the Connect Viewer page.
     pub server_link_error: Option<String>,
 
     // Transient UI

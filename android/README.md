@@ -1,15 +1,15 @@
 # Display Viewer for Android
 
-Companion Android viewer for **HKM DISPLAY CONSOLE**. It speaks the `display-console-1` protocol: newline-delimited JSON over TCP 28252, UDP discovery on 28253, SHA-256 challenge-response (`sha256(salt + password)`), and base64-encoded JPEG frames with live RTT reporting (`ack_seq` / `rtt_ms`).
+Companion Android viewer for **HKM DISPLAY CONSOLE**. It speaks the `display-console-1` protocol: newline-delimited JSON over TCP 29452 (auto-fallback port announced over UDP discovery on 29453), SHA-256 challenge-response (`sha256(salt + password)`), and base64-encoded JPEG frames with live RTT reporting (`ack_seq` / `rtt_ms`).
 
-- **APK:** [`dist/DisplayViewer-1.0.0.apk`](dist/DisplayViewer-1.0.0.apk) (signed, ready to sideload)
-- **Package:** `com.displayconsole.viewer` · version `1.0.0` · min Android 7.0 (API 24) · target API 34
+- **APK:** [`dist/DisplayViewer-1.0.1.apk`](dist/DisplayViewer-1.0.1.apk) (signed, ready to sideload)
+- **Package:** `com.displayconsole.viewer` · version `1.0.1` · min Android 7.0 (API 24) · target API 34
 - **Permissions:** `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`
 
 ## Features
 
 - HKM Cobalt & Midnight Slate Blue theme matching **HKM DISPLAY CONSOLE** (`#09111F`, `#0D192D`, `#0F2752`, `#2563EB`, `#38BDF8`) with animated pulsing status dot and fade transitions on the stream panel and control overlay.
-- Automatic console discovery on the local network (UDP 28253, reads the announced port).
+- Automatic console discovery on the local network (UDP 29453, reads the announced port).
 - Manual console address entry (IP or hostname, optional `:port`), resolved off the UI thread.
 - Optional 8-character hex access code (leave blank when password protection is OFF).
 - Live streaming view with aspect-fit picture, tap-to-toggle control overlay, frame / MB / RTT statistics, and **Disconnect**.
@@ -30,7 +30,7 @@ android/
   scripts/make_icons.py   generates HKM Blue launcher icon PNGs (Pillow)
   tools/ProtocolTest.java desktop JVM test for the protocol client
   keystore/display-viewer.jks   development signing key (alias/password: displayviewer)
-  dist/DisplayViewer-1.0.0.apk  signed APK
+  dist/DisplayViewer-1.0.1.apk  signed APK
 ```
 
 ## Build
@@ -45,8 +45,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1 -Sdk "C:\path\to\
 ## Test the protocol client
 
 ```powershell
-# 1. Start HKM DISPLAY CONSOLE on a test port if 28252 is busy
-$env:DISPLAY_CONSOLE_PORT = "28272"
+# 1. Start HKM DISPLAY CONSOLE (uses TCP 29452 with auto-fallback if busy)
 .\target\release\display-console.exe --no-tour
 
 # 2. In another terminal, compile and run the JVM protocol suite
@@ -54,12 +53,12 @@ cd android
 javac -encoding UTF-8 -d tools\out app\src\main\java\com\displayconsole\viewer\Json.java `
   app\src\main\java\com\displayconsole\viewer\Base64Codec.java `
   app\src\main\java\com\displayconsole\viewer\ViewerClient.java tools\ProtocolTest.java
-java -cp tools\out ProtocolTest --discover --live "127.0.0.1:28272:"
+java -cp tools\out ProtocolTest --discover --live "127.0.0.1:29452:"
 ```
 
 ## Install on a phone
 
-Copy `dist/DisplayViewer-1.0.0.apk` to the device (or run `adb install dist/DisplayViewer-1.0.0.apk`), allow installation from unknown apps, open **Display Viewer**, and connect using the address and optional access code shown on **HKM DISPLAY CONSOLE** -> **Connect Viewer**.
+Copy `dist/DisplayViewer-1.0.1.apk` to the device (or run `adb install dist/DisplayViewer-1.0.1.apk`), allow installation from unknown apps, open **Display Viewer**, and connect using the address and optional access code shown on **HKM DISPLAY CONSOLE** -> **Connect Viewer**.
 
 ## Verification note
 

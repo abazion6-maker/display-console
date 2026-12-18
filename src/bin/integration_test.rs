@@ -17,10 +17,7 @@ fn main() {
     let password = Arc::new(Mutex::new("A1B2C3D4".to_string()));
     let handle = backend::start_server(shared.clone(), password.clone()).expect("start server");
 
-    let sock = SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::LOCALHOST),
-        display_console::protocol::tcp_port(),
-    );
+    let sock = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), handle.bound_port);
 
     // 1. Verify wrong password is rejected
     {

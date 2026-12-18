@@ -1,14 +1,15 @@
 {
   "product": "HKM DISPLAY CONSOLE",
   "companion": "Display Viewer",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "android_package": "com.displayconsole.viewer",
   "protocol": {
     "name": "display-console-1",
     "framing": "newline-delimited JSON",
-    "tcp_port": 28252,
+    "tcp_port": 29452,
+    "tcp_port_auto_fallback": true,
     "tcp_port_env": "DISPLAY_CONSOLE_PORT",
-    "udp_discovery_port": 28253,
+    "udp_discovery_port": 29453,
     "udp_targets": ["255.255.255.255", "127.0.0.1"],
     "auth": "sha256(salt + password)",
     "video_encoding": "base64 JPEG",
@@ -122,7 +123,7 @@
       "name": "Display Viewer (Android)",
       "entry": "android/app/src/main/java/com/displayconsole/viewer/MainActivity.java",
       "stack": "Java (no third-party dependencies), minSdk 24, targetSdk 34",
-      "artifact": "android/dist/DisplayViewer-1.0.0.apk"
+      "artifact": "android/dist/DisplayViewer-1.0.1.apk"
     }
   ]
 }

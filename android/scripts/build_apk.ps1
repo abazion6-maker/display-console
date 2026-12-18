@@ -4,8 +4,8 @@
 param(
     [string]$Sdk = "",
     [string]$OutDir = "",
-    [string]$Version = "1.0.0",
-    [int]$VersionCode = 1
+    [string]$Version = "1.0.1",
+    [int]$VersionCode = 2
 )
 
 $ErrorActionPreference = "Stop"

@@ -15,7 +15,7 @@ struct TourStep {
 }
 
 const CONTROL_BULLETS: &[&str] = &[
-    "Sharing ON listens for Display Viewers over TCP (default port 28252)",
+    "Sharing ON listens for Display Viewers over TCP (default port 29452, auto-fallback if busy)",
     "Password protection uses an 8-character hex code with SHA-256 verification",
     "Timeout timers and SQLite snapshot export sit directly below",
 ];

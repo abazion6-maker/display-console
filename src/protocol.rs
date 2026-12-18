@@ -3,23 +3,42 @@
 //! Each viewer client registers under a unique client ID, completes a
 //! SHA-256 challenge-response handshake (`sha256(salt + password)` when
 //! password protection is enabled), and receives newline-delimited JSON frames
-//! carrying base64-encoded JPEG desktop snapshots over TCP port 28252.
+//! carrying base64-encoded JPEG desktop snapshots over TCP port 29452
+//! (automatically falling back to the next free port if busy).
 
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU16, Ordering};
 
-pub const TCP_PORT: u16 = 28252;
+pub const TCP_PORT: u16 = 29452;
 pub const PROTOCOL: &str = "display-console-1";
-pub const DISCOVERY_PORT: u16 = 28253;
+pub const DISCOVERY_PORT: u16 = 29453;
 
-/// TCP port used for the console/viewer link. Defaults to 28252;
-/// `DISPLAY_CONSOLE_PORT` overrides it for local testing when another service
-/// already owns 28252 on the same machine.
+static BOUND_TCP_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// Preferred TCP port used for the console/viewer link. Defaults to 29452;
+/// `DISPLAY_CONSOLE_PORT` overrides it when needed.
 pub fn tcp_port() -> u16 {
     std::env::var("DISPLAY_CONSOLE_PORT")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())
         .filter(|p| *p > 0)
         .unwrap_or(TCP_PORT)
+}
+
+/// Record the actual TCP port bound by the console listener (including when
+/// startup auto-switched to a free fallback port).
+pub fn set_bound_tcp_port(port: u16) {
+    BOUND_TCP_PORT.store(port, Ordering::Relaxed);
+}
+
+/// Return the live bound TCP port if known, otherwise the configured default.
+pub fn active_tcp_port() -> u16 {
+    let bound = BOUND_TCP_PORT.load(Ordering::Relaxed);
+    if bound > 0 {
+        bound
+    } else {
+        tcp_port()
+    }
 }
 
 /// One message on the wire: newline-delimited JSON control or frame message.
