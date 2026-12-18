@@ -51,11 +51,11 @@
       "source": "SConsole/CONST.cs GRID_WIDTH_MIN"
     },
     {
-      "name": "grid_splitter_min_drag",
+      "name": "grid_col0_min_width",
       "group": "window",
-      "value": 40,
+      "value": 100,
       "unit": "px",
-      "source": "MainWindow.xaml.cs GSplitter_DragDelta"
+      "source": "MainWindow.xaml Col0 MinWidth=100; GSplitter_DragDelta (0x060001ad @ 0x414a80) sets MaxWidth = ActualGridWidth - 200 and guard `40 < width.Value || ActualWidth - 200 > width.Value`; the literal 40 is not a min drag delta"
     },
     {
       "name": "window_border_color",
@@ -104,7 +104,7 @@
       "group": "palette",
       "value": "#FF6CBF82",
       "unit": "color",
-      "source": "MainWindow.xaml SPFooterLeft Ellipses"
+      "source": "MainWindow.xaml SPFooterLeft Ellipses initial Fill (Stroke #FF276127, 10x10)"
     },
     {
       "name": "nav_root_foreground",
@@ -333,9 +333,9 @@
     {
       "name": "wall_fps_options",
       "group": "videowall",
-      "value": "120, 90, 60, 30",
+      "value": "60, 30",
       "unit": "fps",
-      "source": "SCVideowallManager.m_FPS (SCVideowallManager.cctor 0x06000186 @ 0x412bec)"
+      "source": "SCRightPanelVideowall.xaml CbWallFPS ComboBoxItems: \"60 fps\", \"30 fps\" (XAML SelectedIndex=1)"
     },
     {
       "name": "wall_fps_save_rule",
@@ -349,7 +349,7 @@
       "group": "videowall",
       "value": 60,
       "unit": "fps",
-      "source": "SCRightPanelVideowall.xaml.cs CbWallFPS_SelectionChanged (combo index 0 default)"
+      "source": "SCVideowallManager.WallSettingsUpdate (0x06000183 @ 0x41277c): no stored FPS -> SelectedIndex 0 = 60 fps"
     },
     {
       "name": "client_contrast_min",
@@ -370,7 +370,7 @@
       "group": "videowall",
       "value": 0,
       "unit": "value",
-      "source": "SCRightPanelVideowall.xaml.cs SliderContrast init"
+      "source": "SettingsPerClientUpdate (0x06000184 @ 0x4128d0): missing Contrast -> 0.0"
     },
     {
       "name": "client_brightness_min",
@@ -391,7 +391,7 @@
       "group": "videowall",
       "value": 0,
       "unit": "value",
-      "source": "SCRightPanelVideowall.xaml.cs SliderBrightness init"
+      "source": "SettingsPerClientUpdate (0x06000184 @ 0x4128d0): missing Brightness -> 0.0"
     },
     {
       "name": "client_quality_min",
@@ -410,16 +410,16 @@
     {
       "name": "client_quality_default",
       "group": "videowall",
-      "value": 70,
+      "value": 1,
       "unit": "value",
-      "source": "SCRightPanelVideowall.xaml SliderQuality.Value"
+      "source": "SettingsPerClientUpdate (0x06000184 @ 0x4128d0) sets Value=0.0 when CompressionQuality missing; Slider Minimum=1 clamps to 1"
     },
     {
-      "name": "distribution_index_values",
-      "group": "videowall",
+      "name": "own_distribution_selector",
+      "group": "own_version",
       "value": "0, 1",
       "unit": "index",
-      "source": "SCRightPanelVideowall.xaml CbDistribution"
+      "source": "our addition; not present in decompiled original (searched SCRightPanelVideowall.xaml/.cs)"
     },
     {
       "name": "wall_rect_fill",
@@ -475,7 +475,7 @@
       "group": "diagnostics",
       "value": 5,
       "unit": "s",
-      "source": "SCRightPanelDiagnostics.xaml.cs Diagnostics_Toggle"
+      "source": "SCRightPanelDiagnostics.DiagnosticSwitch_Toggle (0x0600007a @ 0x407100) + MainWindow.ProgressBarStart (0x060001a9 @ 0x414728)"
     },
     {
       "name": "debugview_exe_path",
@@ -503,14 +503,14 @@
       "group": "diagnostics",
       "value": 6,
       "unit": "steps",
-      "source": "SCRightPanelDiagnostics.xaml"
+      "source": "SCRightPanelDiagnostics.Load (0x06000078 @ 0x406f2c)"
     },
     {
       "name": "troubleshoot_check_count",
-      "group": "diagnostics",
+      "group": "troubleshoot",
       "value": 7,
       "unit": "checks",
-      "source": "SCRightPanelTroubleshoot.xaml.cs RunChecks"
+      "source": "SCRightPanelTroubleshoot.TroubleshootResultGet (0x060000be @ 0x40a7f8)"
     },
     {
       "name": "server_status_texts",
@@ -543,16 +543,16 @@
     {
       "name": "client_os_labels",
       "group": "connections",
-      "value": "WindowsNative, WindowsUWP, Android, iOS; Unknown -> HTML5",
+      "value": "HTML5 (Unknown), WindowsNative, WindowsUWP, Android, iOS; Undefined -> empty",
       "unit": "text",
-      "source": "SCClient.InfoGet / OSTypeGet (0x06000038 @ 0x40458c); ClientOSType enum"
+      "source": "SCClient.InfoGet (0x0600003b @ 0x40473c) / OSTypeGet (0x06000038 @ 0x40458c)"
     },
     {
       "name": "client_license_labels",
       "group": "connections",
-      "value": "FREE (WindowsNative + LicenseType.None), COMMERCIAL (BusinessAndroid/UWP/iOS), NON-COMMERCIAL (other)",
+      "value": "FREE (OSType Unknown/WindowsNative and LicenseType.None), COMMERCIAL (BusinessAndroid/BusinessWindowsUWP/BusinessIOS), NON-COMMERCIAL (other present license); empty if license value missing",
       "unit": "text",
-      "source": "SCClient.InfoGet (0x0600003b @ 0x40473c); LicenseType enum"
+      "source": "SCClient.InfoGet (0x0600003b @ 0x40473c); ClientOSType/LicenseType enums"
     },
     {
       "name": "client_encoding_labels",
@@ -564,7 +564,7 @@
     {
       "name": "client_display_mode_labels",
       "group": "connections",
-      "value": "Extension, Duplication, Wall mode, Detached, Disconnected; + ' (Wall mode)' when assigned to a wall with videowall ON",
+      "value": "Extension mode / Extension (Wall mode) / Duplication mode / Duplication (Wall mode) / Detached; empty target/LUID or undetected mode -> two spaces",
       "unit": "text",
       "source": "SCClient.DisplayModeGet (0x06000032 @ 0x40414c); CONST.MODE_*"
     },
@@ -575,27 +575,6 @@
       "unit": "px",
       "estimated": true,
       "source": "our layout estimate; evidenced minimum is GRID_WIDTH_MIN = 200"
-    },
-    {
-      "name": "decompiled_functions",
-      "group": "sources",
-      "value": "SCSettings.ConnectionLossDelayGet 0x40d404; ConnectionCloseDelayGet 0x40d4a8; spacedeskDisconnectReasonStringGet 0x40d048; spacedeskHasExpired 0x40d11c; IsEncryptionEnabled 0x40d240; IsSpacedeskStartTypeAutomatic 0x40d544; IsLocalAreaNetworkEnabled 0x40cae4; IsAndroidUsbCableEnabled 0x40ca04; IsIosUsbCableEnabled 0x40ca74",
-      "unit": "address",
-      "source": "managed_members_list tokens 0x060000e8..0x060000ff; virtual address = 0x400000 + RVA"
-    },
-    {
-      "name": "decompiled_functions_panels",
-      "group": "sources",
-      "value": "SCRightPanelControl.EncryptionPasswordSet_ 0x406608; TbConnectionLossDelay_KeyDown 0x406158; TbConnectionCloseDelay_KeyDown 0x406260; SCWallRectangle.Adjust 0x412e58; DimensionCalculate 0x412f28; ClientRectCreate 0x412fa4; SCVideowallManager.Assign 0x4123b8; cctor(m_FPS) 0x412bec; SCRightPanelVideowall.CbWallFPS_SelectionChanged 0x40b998; SCClient.InfoGet 0x40473c; DisplayModeGet 0x40414c; SCClientManager.DiagConnectionListGet 0x404d20",
-      "unit": "address",
-      "source": "managed_members_list; virtual address = 0x400000 + RVA"
-    },
-    {
-      "name": "decompiled_functions_window",
-      "group": "sources",
-      "value": "MainWindow.StatusBarUpdate 0x4144ac; MVCViewUpdate 0x4158f4; MainWindow_SizeChanged 0x414f7c; GSplitter_DragDelta 0x414a80; SCUtil.StatusBarSet 0x410a5c; SCTreeViewManager.PrivateTreeNodesInitialize 0x40ed48; PrivateContextMenuShow 0x40fa60; SCTreeView.ItemInitialize 0x40d930; SCRightPanelDiagnostics.DiagnosticSwitch_Toggle 0x407100; PrivateTargetFolderCreate 0x407de0; SCRightPanelTroubleshoot.TroubleshootResultGet 0x40a7f8",
-      "unit": "address",
-      "source": "managed_members_list; virtual address = 0x400000 + RVA"
     },
     {
       "name": "clr_bootstrap_function",
@@ -674,6 +653,195 @@
       "estimated": true,
       "unit": "bool",
       "source": "estimated: no Android device/emulator available on the build machine; protocol client verified live on JVM only"
+    },
+    {
+      "name": "grid_col0_max_rule",
+      "group": "window",
+      "value": "ActualGridWidth - 200",
+      "unit": "px",
+      "source": "MainWindow.GSplitter_DragDelta (0x060001ad @ 0x414a80) with CONST.GRID_WIDTH_MIN=200"
+    },
+    {
+      "name": "grid_splitter_guard",
+      "group": "window",
+      "value": 40,
+      "unit": "px",
+      "source": "MainWindow.GSplitter_DragDelta (0x060001ad @ 0x414a80): literal `40 < width.Value || ActualWidth - 200 > width.Value` guard"
+    },
+    {
+      "name": "header_width",
+      "group": "window",
+      "value": 550,
+      "unit": "px",
+      "source": "MainWindow.xaml VbHeader.Width; MainWindow_SizeChanged (0x060001b7 @ 0x414f7c) uses Width-80 when Width<650"
+    },
+    {
+      "name": "header_compact_threshold",
+      "group": "window",
+      "value": 450,
+      "unit": "px",
+      "source": "MainWindow.MainWindow_SizeChanged (0x060001b7 @ 0x414f7c): height<450 -> header 60"
+    },
+    {
+      "name": "footer_indicator_lit_color",
+      "group": "palette",
+      "value": "#FF90EE90",
+      "unit": "color",
+      "source": "SCUtil.StatusBarSet (0x06000153 @ 0x410a5c): Colors.LightGreen"
+    },
+    {
+      "name": "footer_indicator_dim_color",
+      "group": "palette",
+      "value": "#FF696969",
+      "unit": "color",
+      "source": "SCUtil.StatusBarSet (0x06000153 @ 0x410a5c): Colors.DimGray"
+    },
+    {
+      "name": "wall_fps_unused_field",
+      "group": "videowall",
+      "value": "120, 90, 60, 30",
+      "unit": "fps",
+      "source": "SCVideowallManager.m_FPS (cctor 0x06000186 @ 0x412bec) declared but never referenced"
+    },
+    {
+      "name": "wall_fps_xaml_initial",
+      "group": "videowall",
+      "value": 30,
+      "unit": "fps",
+      "source": "SCRightPanelVideowall.xaml CbWallFPS SelectedIndex=1 -> \"30 fps\""
+    },
+    {
+      "name": "wall_default_creative_walls",
+      "group": "videowall",
+      "value": "Wall0, Wall1",
+      "unit": "keys",
+      "source": "SCTreeViewManager.PrivateVideowallConnectionUpdate (0x0600012e @ 0x40f49c) / PrivateDefaultCreativeWallCreate (0x0600012f @ 0x40f5bc)"
+    },
+    {
+      "name": "client_quality_xaml_initial",
+      "group": "videowall",
+      "value": 70,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml SliderQuality.Value=70 (overwritten on load from registry; see client_quality_default)"
+    },
+    {
+      "name": "diagnostic_download_blocked_message",
+      "group": "diagnostics",
+      "value": "Diagnostic mode is ON. \\nPlease switch OFF first.",
+      "unit": "text",
+      "source": "SCRightPanelDiagnostics.BtnDownloadDebugView_Click (0x06000079 @ 0x407054)"
+    },
+    {
+      "name": "diagnostic_save_blocked_message",
+      "group": "diagnostics",
+      "value": "Diagnostic mode is still ON. \\nPlease switch OFF first.",
+      "unit": "text",
+      "source": "SCRightPanelDiagnostics.BtnSaveAllDiagInfo_Click (0x0600007c @ 0x407350)"
+    },
+    {
+      "name": "diagnostic_save_no_server_restart",
+      "group": "diagnostics",
+      "value": "progress handler only clears busy state",
+      "unit": "rule",
+      "source": "SCRightPanelDiagnostics.pbBar_ValueChanged (0x0600007b @ 0x4072a4); contrast with interface toggles and videowall toggle which restart server"
+    },
+    {
+      "name": "ios_usb_requires_server",
+      "group": "interfaces",
+      "value": "value \"1\" AND server running",
+      "unit": "rule",
+      "source": "SCSettings.IsIosUsbCableEnabled (0x060000eb @ 0x40ca74)"
+    },
+    {
+      "name": "android_usb_requires_server",
+      "group": "interfaces",
+      "value": "value \"1\" AND server running",
+      "unit": "rule",
+      "source": "SCSettings.IsAndroidUsbCableEnabled (0x060000ea @ 0x40ca04)"
+    },
+    {
+      "name": "videowall_requires_server",
+      "group": "videowall",
+      "value": "value \"1\" AND server running; false on local version 1.2",
+      "unit": "rule",
+      "source": "SCSettings.IsVideowallEnabled (0x060000f3 @ 0x40cf64) + IsSpacedeskCurrentVersion1_2 (0x060000f8 @ 0x40d1e8)"
+    },
+    {
+      "name": "encryption_truth_rule",
+      "group": "control",
+      "value": "missing -> OFF; value \"0\" -> OFF; any other value -> ON",
+      "unit": "rule",
+      "source": "SCSettings.IsEncryptionEnabled (0x060000f9 @ 0x40d240)"
+    },
+    {
+      "name": "connection_loss_delay_storage",
+      "group": "control",
+      "value": "seconds * 1000 ms; -1 infinite; invalid or <= -2 falls back to current",
+      "unit": "rule",
+      "source": "SCRightPanelControl.TbConnectionLossDelay_KeyDown (0x06000066 @ 0x406158); SCSettings.ConnectionLossDelayGet (0x060000fd @ 0x40d404)"
+    },
+    {
+      "name": "clear_settings_defaults",
+      "group": "control",
+      "value": "encryption OFF, LAN ON, Android USB OFF, iOS USB OFF, VideoWall OFF, Automatic start, fresh 8-hex password",
+      "unit": "rule",
+      "source": "SCSettings.Clear (0x060000fc @ 0x40d368); SCRightPanelControl.Load (0x06000062 @ 0x405c98); BtnClearspacedeskSettings_Click (0x06000064 @ 0x405fb0)"
+    },
+    {
+      "name": "adapters_reverse_order_speed_divisor",
+      "group": "interfaces",
+      "value": "reverse index order; speed bits/s / 1000000 = Mbps",
+      "unit": "rule",
+      "source": "SCNetworkInterface.Enumerate (0x06000059 @ 0x405798); StringListGet (0x0600005c @ 0x405988)"
+    },
+    {
+      "name": "active_tcp_rule",
+      "group": "interfaces",
+      "value": "TCP Established and LocalEndPoint contains \"28252\"",
+      "unit": "rule",
+      "source": "SCNetworkInterface.ActiveTCPConnectionUpdate (0x0600005a @ 0x4058b8)"
+    },
+    {
+      "name": "vpn_interface_types",
+      "group": "interfaces",
+      "value": "Ppp, Tunnel, 53",
+      "unit": "text",
+      "source": "SCNetworkInterface.IsVPNActive (0x0600005f @ 0x405b88)"
+    },
+    {
+      "name": "client_usb_rule",
+      "group": "connections",
+      "value": "OS Android/iOS/Unknown and (description split(\".\") < 4 parts OR !contains(\":\") OR contains \"\\\\\\\\?\\\\USB#VID\")",
+      "unit": "rule",
+      "source": "SCClient.IsUSB (0x06000037 @ 0x404500)"
+    },
+    {
+      "name": "nav_troubleshoot_node",
+      "group": "navigation",
+      "value": "constant and handler exist, but PrivateTreeNodesInitialize creates no Troubleshoot tree node in this build; our sidebar entry is an own addition",
+      "unit": "rule",
+      "source": "SCTreeViewManager.PrivateTreeNodesInitialize (0x06000126 @ 0x40ed48); PrivateOnItemSelect (0x06000122 @ 0x40e854)"
+    },
+    {
+      "name": "decompiled_functions",
+      "group": "decompilation",
+      "value": "entry/_CorExeMain 0x47d542 (native only); SCSettings.ConnectionLossDelayGet 0x060000fd @ 0x40d404; ConnectionCloseDelayGet 0x060000fe @ 0x40d4a8; spacedeskDisconnectReasonStringGet 0x060000f5 @ 0x40d048; spacedeskHasExpired 0x060000f6 @ 0x40d11c; IsEncryptionEnabled 0x060000f9 @ 0x40d240; IsSpacedeskStartTypeAutomatic 0x060000ff @ 0x40d544; IsLocalAreaNetworkEnabled 0x060000ec @ 0x40cae4; IsNetworkConnectionEnabled 0x060000fa @ 0x40d2a8; IsAndroidUsbCableEnabled 0x060000ea @ 0x40ca04; IsIosUsbCableEnabled 0x060000eb @ 0x40ca74; IsVideowallEnabled 0x060000f3 @ 0x40cf64; IsDiagnosticEnabled 0x060000f4 @ 0x40cfe0; IsSpacedeskServerRunning 0x060000e9 @ 0x40c9b0; Clear 0x060000fc @ 0x40d368",
+      "unit": "address",
+      "source": "managed_members_list; virtual address = 0x400000 + RVA; native_function_pseudocode only resolves 0x47d542"
+    },
+    {
+      "name": "decompiled_functions_panels",
+      "group": "decompilation",
+      "value": "SCRightPanelControl.EncryptionPasswordSet_ 0x0600006d @ 0x406608; TbConnectionLossDelay_KeyDown 0x06000066 @ 0x406158; TbConnectionCloseDelay_KeyDown 0x06000067 @ 0x406260; EncryptionSwitch_Toggle 0x0600006a @ 0x406454; SCWallRectangle.Adjust 0x06000188 @ 0x412e58; DimensionCalculate 0x06000189 @ 0x412f28; ClientRectCreate 0x0600018a @ 0x412fa4; ClientRectOriginCalculate 0x0600018b @ 0x413020; ClientRectRotate 0x0600018c @ 0x41307c; SCVideowallManager.Assign 0x0600017c @ 0x4123b8; WallSettingsUpdate 0x06000183 @ 0x41277c; SettingsPerClientUpdate 0x06000184 @ 0x4128d0; cctor(m_FPS) 0x06000186 @ 0x412bec; SCRightPanelVideowall.CbWallFPS_SelectionChanged 0x060000d9 @ 0x40b998; TbWallIndex_KeyDown 0x060000db @ 0x40bac8; SCClient.InfoGet 0x0600003b @ 0x40473c; DisplayModeGet 0x06000032 @ 0x40414c; IsUSB 0x06000037 @ 0x404500; SCClientManager.DiagConnectionListGet 0x06000043 @ 0x404d20",
+      "unit": "address",
+      "source": "managed_members_list; virtual address = 0x400000 + RVA"
+    },
+    {
+      "name": "decompiled_functions_window",
+      "group": "decompilation",
+      "value": "MainWindow.StatusBarUpdate 0x060001a5 @ 0x4144ac; MVCViewUpdate 0x060001c4 @ 0x4158f4; MainWindow_SizeChanged 0x060001b7 @ 0x414f7c; GSplitter_DragDelta 0x060001ad @ 0x414a80; PrivateContentArrange 0x060001bb @ 0x415354; SCUtil.StatusBarSet 0x06000153 @ 0x410a5c; SCTreeView.ItemInitialize 0x06000107 @ 0x40d930; IconCreate 0x06000108 @ 0x40dacc; SCTreeViewManager.PrivateTreeNodesInitialize 0x06000126 @ 0x40ed48; PrivateContextMenuShow 0x06000136 @ 0x40fa60; SCRightPanelDiagnostics.DiagnosticSwitch_Toggle 0x0600007a @ 0x407100; BtnSaveAllDiagInfo_Click 0x0600007c @ 0x407350; PrivateTargetFolderCreate 0x06000087 @ 0x407de0; SCRightPanelTroubleshoot.TroubleshootResultGet 0x060000be @ 0x40a7f8; SCNetworkInterface.Enumerate 0x06000059 @ 0x405798; IsVPNActive 0x0600005f @ 0x405b88",
+      "unit": "address",
+      "source": "managed_members_list; virtual address = 0x400000 + RVA"
     }
   ]
 }

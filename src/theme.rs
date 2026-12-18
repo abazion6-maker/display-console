@@ -14,7 +14,7 @@ pub const HEADER_BG: Color32 = Color32::from_rgb(1, 120, 40); // #017828
 pub const HEADER_BG_DARK: Color32 = Color32::from_rgb(1, 92, 32);
 pub const ACCENT: Color32 = Color32::from_rgb(54, 176, 54); // #36B036
 pub const ACCENT_BRIGHT: Color32 = Color32::from_rgb(108, 191, 130); // #6CBF82
-pub const NAV_ROOT: Color32 = Color32::from_rgb(20, 165, 70);
+pub const NAV_ROOT: Color32 = Color32::from_rgb(0, 148, 49); // #009431 (SCTreeView.ItemInitialize)
 pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(224, 239, 228);
 pub const TEXT_TITLE: Color32 = Color32::from_rgb(181, 220, 190); // #B5DCBE
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(176, 179, 177); // #B0B3B1
@@ -27,6 +27,9 @@ pub const WALL_FILL: Color32 = Color32::from_rgb(16, 44, 23); // #102C17
 pub const WALL_STROKE: Color32 = Color32::from_rgb(251, 253, 251); // #FBFDFB
 pub const CLIENT_CONNECTED_FILL: Color32 = Color32::from_rgb(0, 128, 0); // #008000
 pub const CLIENT_DISCONNECTED_FILL: Color32 = Color32::from_rgb(105, 105, 105); // DimGray
+/// `SCUtil.StatusBarSet` (0x06000153 @ 0x410a5c) sets footer dots to WPF Colors.LightGreen / DimGray.
+pub const FOOTER_LIT: Color32 = Color32::from_rgb(144, 238, 144); // LightGreen
+pub const FOOTER_DIM: Color32 = Color32::from_rgb(105, 105, 105); // DimGray
 
 pub fn setup_style(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();

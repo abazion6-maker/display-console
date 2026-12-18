@@ -540,7 +540,7 @@ fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
         kv_row(ui, "Description", &c.description.to_uppercase());
         kv_row(ui, "Client type", c.os.label());
         kv_row(ui, "Connection type", c.conn.label());
-        kv_row(ui, "License type", c.license.label());
+        kv_row(ui, "License type", c.license.label_for(c.os));
         let mode = c
             .display_mode
             .with_wall_suffix(c.wall.is_some() && state.effective_videowall_enabled());

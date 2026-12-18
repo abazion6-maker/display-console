@@ -399,12 +399,30 @@ impl ConsoleApp {
                     footer_indicator(
                         ui,
                         "USB Android",
-                        self.state.effective_usb_android_enabled(),
+                        !self.state.is_switching() && self.state.effective_usb_android_enabled(),
                     );
-                    footer_indicator(ui, "USB iOS", self.state.effective_usb_ios_enabled());
-                    footer_indicator(ui, "Diagnostic", self.state.diagnostic_on);
-                    footer_indicator(ui, "Videowall", self.state.effective_videowall_enabled());
-                    footer_indicator(ui, "Server", self.state.effective_server_running());
+                    footer_indicator(
+                        ui,
+                        "USB iOS",
+                        !self.state.is_switching() && self.state.effective_usb_ios_enabled(),
+                    );
+                    // Diagnostic light is not server-gated; it follows DiagnosticEnabled only
+                    // (MainWindow.StatusBarUpdate 0x060001a5 @ 0x4144ac).
+                    footer_indicator(
+                        ui,
+                        "Diagnostic",
+                        !self.state.is_switching() && self.state.diagnostic_on,
+                    );
+                    footer_indicator(
+                        ui,
+                        "Videowall",
+                        !self.state.is_switching() && self.state.effective_videowall_enabled(),
+                    );
+                    footer_indicator(
+                        ui,
+                        "Server",
+                        !self.state.is_switching() && self.state.effective_server_running(),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.horizontal(|ui| {
                             if self.state.update_available {
@@ -435,7 +453,7 @@ impl ConsoleApp {
                             }
                             ui.label(
                                 RichText::new(format!(
-                                    "Version {}  ·  Expiry of free version: Dec 31, 2027",
+                                    "Version {} (Expiry of free version: Dec 31, 2027)",
                                     model::APP_VERSION
                                 ))
                                 .size(10.5)
@@ -499,7 +517,7 @@ fn footer_indicator(ui: &mut Ui, label: &str, on: bool) {
         ui.painter().circle_filled(
             rect.center(),
             3.5,
-            if on { ACCENT_BRIGHT } else { Color32::from_rgb(58, 78, 62) },
+            if on { FOOTER_LIT } else { FOOTER_DIM },
         );
         ui.label(
             RichText::new(format!("{}: {}", label, if on { "ON" } else { "OFF" }))

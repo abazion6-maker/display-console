@@ -130,12 +130,12 @@ fn runtime_tab(ui: &mut Ui, state: &mut State) {
     section_header(ui, "RUNTIME DIAGNOSTIC COLLECTION");
     soft_card(ui, |ui| {
         let steps = [
-            "1. Download or confirm DebugView is available.",
-            "2. Switch the Diagnostic Collection toggle ON.",
-            "3. Reproduce the issue (for example connect a device).",
-            "4. Switch the Diagnostic Collection toggle OFF.",
-            "5. Click Save All Information (this can take a moment).",
-            "6. Zip the timestamped folder and send it to support.",
+            "1. Download the DebugView.",
+            "2. Check the Diagnostic Collection box.",
+            "3. Reproduce the issue e.g. by connecting the Display Viewer app.",
+            "4. Uncheck the Diagnostic Collection box.",
+            "5. Click \"Save All Information\" button (this might take a while to finish).",
+            "6. Compress/Zip the folder which contains the logs, then send it to support.",
         ];
         for s in steps {
             hint_text(ui, s);
@@ -171,11 +171,21 @@ fn runtime_tab(ui: &mut Ui, state: &mut State) {
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             if action_button(ui, "Download DebugView").clicked() {
-                state.debugview_available = true;
-                state.diag_message = Some((
-                    "DebugView is available in the local downloads folder (simulated).".to_string(),
-                    false,
-                ));
+                if state.diagnostic_display_on() {
+                    // Exact guard text from `BtnDownloadDebugView_Click`
+                    // (0x06000079 @ 0x407054).
+                    state.diag_message = Some((
+                        "Diagnostic mode is ON. \nPlease switch OFF first.".to_string(),
+                        true,
+                    ));
+                } else {
+                    state.debugview_available = true;
+                    state.diag_message = Some((
+                        "DebugView is available in the local downloads folder (simulated)."
+                            .to_string(),
+                        false,
+                    ));
+                }
             }
             if action_button(ui, "Open DebugView Folder").clicked() {
                 state.diag_message = Some((
@@ -274,22 +284,22 @@ fn incompatible_tab(ui: &mut Ui, state: &mut State) {
     section_header(ui, "INCOMPATIBLE SOFTWARE PRODUCTS");
     card(ui, |ui| {
         ui.label(
-            RichText::new("If any of these products are present on this machine, please disable or uninstall them, then reboot.")
+            RichText::new("If this product is enabled/installed on your machine, please disable/uninstall it.")
                 .size(12.5)
                 .color(TEXT_SECONDARY),
         );
         ui.add_space(8.0);
 
         ui.label(
-            RichText::new("DISPLAY OVERLAY / FILTER PRODUCTS")
-                .size(11.5)
+            RichText::new("Incompatible Products")
+                .size(13.0)
                 .strong()
                 .color(ACCENT),
         );
         ui.add_space(4.0);
         let overlays = [
-            "Nvidia ShadowPlay / In-game Overlay",
-            "CH Products (virtual display)",
+            "Nvidia ShadowPlay / In-game Overlay / Screen Recording",
+            "CH Product (Joystick and other control device drivers)",
             "Amyuni USB Mobile Monitor",
             "Samsung USB Driver for Mobile Phones",
         ];
@@ -299,32 +309,37 @@ fn incompatible_tab(ui: &mut Ui, state: &mut State) {
 
         ui.add_space(10.0);
         ui.label(
-            RichText::new("REMOTE AND DISPLAY SOFTWARE")
-                .size(11.5)
+            RichText::new("Incompatible Legacy Display Hook Drivers")
+                .size(13.0)
                 .strong()
                 .color(ACCENT),
         );
+        ui.label(
+            RichText::new("If any of these products are present on your machine, please uninstall/remove then reboot.")
+                .size(12.5)
+                .color(TEXT_SECONDARY),
+        );
         ui.add_space(4.0);
         let removable = [
-            ("Splashtop", 4usize),
-            ("MCT", 5usize),
-            ("Frescologic", 6usize),
+            ("lci_proxykmd.sys / lci_proxywddm.sys splashtop", "splashtop", 4usize),
+            ("MCTDesktopSvr.exe / mctkmd.sys / mctkmdldr.sys - MCT", "MCT", 5usize),
+            ("FLxHCIv.sys Fresco Logic", "Fresco Logic", 6usize),
         ];
-        for (label, idx) in removable {
+        for (label, short, idx) in removable {
             ui.horizontal(|ui| {
                 ui.checkbox(
                     &mut flags[idx],
-                    RichText::new(format!("{} installed", label))
+                    RichText::new(label)
                         .size(12.5)
                         .color(TEXT_PRIMARY),
                 );
                 ui.add_space(8.0);
                 ui.add_enabled_ui(flags[idx], |ui| {
-                    if action_button(ui, &format!("Uninstall {}", label)).clicked() {
+                    if action_button(ui, "Uninstall").clicked() {
                         flags[idx] = false;
                         state.notice = Some(Notice::ok(format!(
                             "{} removed (simulated). Please reboot to apply the changes.",
-                            label
+                            short
                         )));
                     }
                 });
@@ -350,9 +365,9 @@ fn security_tab(ui: &mut Ui) {
         );
         ui.add_space(6.0);
         let sections = [
-            ("Antivirus", "No third-party Antivirus software detected."),
-            ("Firewall", "No third-party Firewall software detected."),
-            ("AntiSpyware", "No third-party AntiSpyware software detected."),
+            ("Antivirus", "No Third Party Antivirus software detected!"),
+            ("Firewall", "No Third Party Firewall software detected!"),
+            ("AntiSpyware", "No Third Party AntiSpyware software detected!"),
         ];
         for (title, detail) in sections {
             soft_card(ui, |ui| {

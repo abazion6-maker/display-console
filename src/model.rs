@@ -10,8 +10,10 @@ pub const DEFAULT_WALL_WIDTH: u32 = 3840;
 pub const DEFAULT_WALL_HEIGHT: u32 = 2160;
 pub const DEFAULT_LOSS_DELAY_MS: i64 = 45_000;
 pub const DEFAULT_CLOSE_DELAY_S: i64 = 0;
-pub const DEFAULT_CLOSE_DELAY_MS: i64 = 0;
-pub const WALL_FPS_OPTIONS: [u32; 4] = [120, 90, 60, 30];
+/// Actual combo items in `SCRightPanelVideowall.xaml` (`CbWallFPS`): "60 fps", "30 fps".
+/// `SCVideowallManager.m_FPS = {120, 90, 60, 30}` exists in the binary but is never used.
+pub const WALL_FPS_OPTIONS: [u32; 2] = [60, 30];
+/// `WallSettingsUpdate` selects combo index 0 (60 fps) when no FPS value is stored.
 pub const DEFAULT_WALL_FPS: u32 = 60;
 pub const DIAGNOSTIC_DURATION: Duration = Duration::from_secs(5);
 pub const DEFAULT_PASSWORD: &str = "1A2B3C4D";
@@ -118,19 +120,19 @@ pub enum ConnTab {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EncodingType {
-    /// Registry `EncodingType` 0
+    /// Registry `EncodingType` 0 -> "UNKNOWN"
     Unknown,
-    /// Registry `EncodingType` 1
+    /// Registry `EncodingType` 1 -> "RGB (Compression OFF)"
     RgbNoCompression,
-    /// Registry `EncodingType` 2/3 (fallback)
+    /// Registry `EncodingType` 4 -> "Software"
     Software,
-    /// Registry `EncodingType` 4
+    /// Registry `EncodingType` 5 -> "Hardware"
     Hardware,
 }
 
 impl EncodingType {
-    /// Original `SCClient.InfoGet`: 0 → "UNKNOWN", 1 → "RGB (Compression OFF)",
-    /// 4 → "Software", 5 → "Hardware".
+    /// `SCClient.InfoGet` (0x0600003b @ 0x40473c): only 0, 1, 4 and 5 map to text;
+    /// any other registry value leaves the label empty.
     pub fn label(self) -> &'static str {
         match self {
             EncodingType::Unknown => "UNKNOWN",
@@ -143,19 +145,31 @@ impl EncodingType {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OsType {
+    /// `ClientOSType.Unknown = 0` -> shown as "HTML5".
+    Unknown,
+    /// `ClientOSType.WindowsNative = 1` -> shown as "WindowsNative".
     Windows,
+    /// `ClientOSType.WindowsUWP = 2` -> shown as "WindowsUWP".
+    WindowsUwp,
+    /// `ClientOSType.Android = 3`.
     Android,
+    /// `ClientOSType.iOS = 4`.
     Ios,
+    /// `ClientOSType.Undefined = 5` -> `InfoGet` leaves ClientType empty.
+    Undefined,
 }
 
 impl OsType {
-    /// Original `SCClient.InfoGet` shows the enum name via `OSTypeGet(...).ToString()`
-    /// (WindowsNative / Android / iOS), with "HTML5" for the Unknown value.
+    /// `SCClient.InfoGet` (0x0600003b @ 0x40473c): if `Undefined > os`, show
+    /// "HTML5" for Unknown, otherwise `os.ToString()`; Undefined and above -> "".
     pub fn label(self) -> &'static str {
         match self {
+            OsType::Unknown => "HTML5",
             OsType::Windows => "WindowsNative",
+            OsType::WindowsUwp => "WindowsUWP",
             OsType::Android => "Android",
             OsType::Ios => "iOS",
+            OsType::Undefined => "",
         }
     }
 }
@@ -187,12 +201,18 @@ pub enum LicenseType {
 }
 
 impl LicenseType {
-    /// Original `SCClient.InfoGet` collapses licenses to FREE / COMMERCIAL / NON-COMMERCIAL:
-    /// `None` license on a WindowsNative client → "FREE"; BusinessAndroid..=BusinessIOS →
-    /// "COMMERCIAL"; everything else → "NON-COMMERCIAL".
+    /// `SCClient.InfoGet` (0x0600003b @ 0x40473c):
+    /// FREE when `ClientOSType.WindowsNative >= ostype` (Unknown=0 or WindowsNative=1)
+    /// and `LicenseType.None >= license` (None=0); COMMERCIAL for BusinessAndroid (3),
+    /// BusinessWindowsUWP (4) and BusinessIOS (5); everything else NON-COMMERCIAL.
     pub fn label(self) -> &'static str {
+        self.label_for(OsType::Windows)
+    }
+
+    pub fn label_for(self, os: OsType) -> &'static str {
         match self {
-            LicenseType::Free => "FREE",
+            LicenseType::Free if matches!(os, OsType::Unknown | OsType::Windows) => "FREE",
+            LicenseType::Free => "NON-COMMERCIAL",
             LicenseType::NonCommercialBasic | LicenseType::NonCommercialAdvanced => {
                 "NON-COMMERCIAL"
             }
@@ -213,9 +233,11 @@ pub enum DisplayMode {
 }
 
 impl DisplayMode {
-    /// Original `SCClient.DisplayModeGet`: base labels are `Extension`/`Duplication`/
-    /// `Wall mode`/`Detached`/`Disconnected` (`CONST.MODE_*`); when the client is assigned
-    /// to a wall and videowall mode is enabled, Extension/Duplication append ` (Wall mode)`.
+    /// `CONST.MODE_*` labels (`Extension`, `Duplication`, `Wall mode`, `Detached`,
+    /// `Disconnected`). `SCClient.DisplayModeGet` (0x06000032 @ 0x40414c) builds the
+    /// displayed string itself: `"Extension" + (on_wall ? " (Wall mode)" : " mode")`,
+    /// the same for Duplication; Detached is `"Detached"`; an empty target/LUID or an
+    /// unconnected client with no detected desktop mode shows two spaces `"  "`.
     pub fn label(self) -> &'static str {
         match self {
             DisplayMode::DesktopExtension => "Extension",
@@ -227,12 +249,15 @@ impl DisplayMode {
     }
 
     pub fn with_wall_suffix(self, on_wall: bool) -> String {
-        let base = self.label();
         match self {
-            DisplayMode::DesktopExtension | DisplayMode::DesktopDuplication if on_wall => {
-                format!("{} (Wall mode)", base)
+            DisplayMode::DesktopExtension | DisplayMode::DesktopDuplication => {
+                format!(
+                    "{} {}",
+                    self.label(),
+                    if on_wall { "(Wall mode)" } else { "mode" }
+                )
             }
-            _ => base.to_string(),
+            _ => self.label().to_string(),
         }
     }
 }
@@ -305,7 +330,8 @@ impl Wall {
             index,
             width: DEFAULT_WALL_WIDTH,
             height: DEFAULT_WALL_HEIGHT,
-            // Combo index defaults to 0, and SCVideowallManager maps index 0 to 60 fps.
+            // `WallSettingsUpdate` selects index 0 when no FPS value is stored;
+            // `CbWallFPS_SelectionChanged` saves index 0 as 60 fps (else 30 fps).
             fps: DEFAULT_WALL_FPS,
         }
     }
@@ -522,7 +548,11 @@ fn base_client(
         display_fps: 60,
         contrast: 0,
         brightness: 0,
-        quality: 70,
+        // `SCRightPanelVideowall.xaml` starts the slider at 70, but
+        // `SCVideowallManager.SettingsPerClientUpdate` (0x06000184 @ 0x4128d0) sets
+        // Value = 0.0 when the registry has no CompressionQuality; the Slider's
+        // Minimum=1 coerces that to 1.
+        quality: 1,
         flipped: false,
         distribution: 0,
     }
@@ -535,8 +565,11 @@ pub fn demo_clients() -> Vec<Client> {
 }
 
 pub fn demo_walls() -> BTreeMap<u32, Wall> {
+    // `SCTreeViewManager.PrivateVideowallConnectionUpdate` auto-creates the creative
+    // walls "Wall0" and "Wall1" when no wall exists.
     let mut walls = BTreeMap::new();
     walls.insert(0, Wall::new(0));
+    walls.insert(1, Wall::new(1));
     walls
 }
 
@@ -734,6 +767,9 @@ impl State {
                     let os = match os.as_str() {
                         "Android" => OsType::Android,
                         "iOS" => OsType::Ios,
+                        "WindowsUWP" => OsType::WindowsUwp,
+                        "HTML5" | "Unknown" => OsType::Unknown,
+                        "Undefined" => OsType::Undefined,
                         _ => OsType::Windows,
                     };
                     let conn = if conn == "USB" {
@@ -749,7 +785,7 @@ impl State {
                         _ => DisplayMode::DesktopExtension,
                     };
                     let license = match (os, conn) {
-                        (OsType::Windows, _) => LicenseType::Free,
+                        (OsType::Unknown | OsType::Windows, _) => LicenseType::Free,
                         (OsType::Android, ConnType::Usb) => LicenseType::BusinessAndroid,
                         (OsType::Ios, ConnType::Usb) => LicenseType::BusinessIos,
                         _ => LicenseType::NonCommercialAdvanced,
@@ -900,6 +936,12 @@ impl State {
                         OsType::Android
                     } else if v.os.eq_ignore_ascii_case("iOS") {
                         OsType::Ios
+                    } else if v.os.eq_ignore_ascii_case("WindowsUWP") {
+                        OsType::WindowsUwp
+                    } else if v.os.eq_ignore_ascii_case("HTML5")
+                        || v.os.eq_ignore_ascii_case("Unknown")
+                    {
+                        OsType::Unknown
                     } else {
                         OsType::Windows
                     },
@@ -1049,7 +1091,7 @@ impl State {
                     "description": c.description,
                     "os": c.os.label(),
                     "connection": c.conn.label(),
-                    "license": c.license.label(),
+                    "license": c.license.label_for(c.os),
                     "display_mode": c.display_mode.with_wall_suffix(
                         c.wall.is_some() && self.effective_videowall_enabled()
                     ),
@@ -1115,20 +1157,26 @@ impl State {
         self.switching_until = None;
         self.auto_start = true;
         self.encryption_enabled = false;
-        self.password = DEFAULT_PASSWORD.to_string();
+        // `SCRightPanelControl.Load` calls EncryptionPasswordSet_ when the registry
+        // password is missing: a freshly generated 8-character uppercase hex code.
+        self.password = random_password();
         self.loss_delay_ms = DEFAULT_LOSS_DELAY_MS;
         self.loss_delay_input = "45".to_string();
         self.loss_delay_hint = None;
         self.close_delay_s = DEFAULT_CLOSE_DELAY_S;
         self.close_delay_input = "0".to_string();
         self.close_delay_hint = None;
+        // SCSettings.Clear deletes these registry values: missing => LAN ON (true),
+        // Android USB OFF, iOS USB OFF and VideoWall OFF.
         self.lan_enabled = true;
-        self.usb_android_enabled = true;
-        self.usb_ios_enabled = true;
-        self.videowall_enabled = true;
+        self.usb_android_enabled = false;
+        self.usb_ios_enabled = false;
+        self.videowall_enabled = false;
         self.selected_client = None;
         self.client_edit = None;
-        self.selected_wall = None;
+        // The tree recreates the default creative walls Wall0/Wall1 when none exist.
+        self.walls = demo_walls();
+        self.selected_wall = Some(0);
         self.wall_edit = None;
         self.assign_dialog = None;
         self.diag_progress = None;
@@ -1555,6 +1603,9 @@ impl State {
             return;
         }
         let target = !self.diagnostic_on;
+        // `DiagnosticSwitch_Toggle` writes DiagnosticEnabled immediately; the 5 s
+        // progress bar is only the busy animation.
+        self.diagnostic_on = target;
         self.diag_progress = Some(DiagProgress {
             started: Instant::now(),
             target,
@@ -1582,7 +1633,7 @@ impl State {
                 "\n   => [{} - {} - License:{}] {} | {} ({})",
                 c.conn.label(),
                 c.os.label(),
-                c.license.label(),
+                c.license.label_for(c.os),
                 c.description,
                 c.id.to_uppercase(),
                 mode
@@ -1596,8 +1647,10 @@ impl State {
 
     pub fn save_diagnostics(&mut self) {
         if self.diagnostic_on {
+            // Exact text from `SCRightPanelDiagnostics.BtnSaveAllDiagInfo_Click`
+            // (0x0600007c @ 0x407350).
             self.diag_message = Some((
-                "Diagnostic mode is ON. Please switch OFF first.".to_string(),
+                "Diagnostic mode is still ON. \nPlease switch OFF first.".to_string(),
                 true,
             ));
             return;
@@ -1634,7 +1687,11 @@ impl State {
             ));
             summary.push_str(&format!(
                 "Video Wall Mode: {}\n\n",
-                if self.videowall_enabled { "ON" } else { "OFF" }
+                if self.effective_videowall_enabled() {
+                    "ON"
+                } else {
+                    "OFF"
+                }
             ));
             summary.push_str("--- COMMUNICATION INTERFACES ---\n");
             summary.push_str(&format!(
@@ -1644,11 +1701,19 @@ impl State {
             ));
             summary.push_str(&format!(
                 "Android USB Control: {}\n",
-                if self.usb_android_enabled { "ON" } else { "OFF" }
+                if self.effective_usb_android_enabled() {
+                    "ON"
+                } else {
+                    "OFF"
+                }
             ));
             summary.push_str(&format!(
                 "iOS USB Control: {}\n\n",
-                if self.usb_ios_enabled { "ON" } else { "OFF" }
+                if self.effective_usb_ios_enabled() {
+                    "ON"
+                } else {
+                    "OFF"
+                }
             ));
             summary.push_str("--- CONNECTED CLIENTS ---\n");
             summary.push_str(&self.diagnostic_client_list());
@@ -1905,19 +1970,15 @@ impl State {
             if prog.started.elapsed() >= DIAGNOSTIC_DURATION {
                 self.diag_progress = None;
                 self.diagnostic_on = prog.target;
-                self.diag_message = Some((
-                    format!(
-                        "Diagnostic status: {}",
-                        if prog.target { "Started" } else { "Stopped" }
-                    ),
-                    false,
-                ));
-                self.restart_briefly();
-                self.notice = Some(Notice::ok(if prog.target {
-                    "Diagnostic collection started. Console server restarted."
+                // `SCRightPanelDiagnostics.DiagnosticSwitch_Toggle` progress handler
+                // only clears the busy state; it does not restart the server.
+                let label = if prog.target {
+                    "Runtime Diagnostic Collection Started"
                 } else {
-                    "Diagnostic collection stopped. Console server restarted."
-                }));
+                    "Runtime Diagnostic Collection Stopped"
+                };
+                self.diag_message = Some((label.to_string(), false));
+                self.notice = Some(Notice::ok(label));
             }
         }
 

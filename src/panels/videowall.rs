@@ -220,9 +220,11 @@ fn main_tab(ui: &mut Ui, state: &mut State) {
                     RichText::new("Framerate").size(12.5).color(TEXT_PRIMARY),
                 ),
             );
-            // Original `CbWallFPS` combo items are {120, 90, 60, 30} (`SCVideowallManager.m_FPS`);
-            // the save rule maps index 0 to 60 fps and any other index to 30 fps
-            // (`SCRightPanelVideowall.CbWallFPS_SelectionChanged`).
+            // Actual `CbWallFPS` combo items in SCRightPanelVideowall.xaml are
+            // "60 fps" and "30 fps". `SCVideowallManager.m_FPS = {120,90,60,30}`
+            // is a declared but unreferenced field. The save rule maps index 0
+            // to 60 fps and any other index to 30 fps
+            // (`SCRightPanelVideowall.CbWallFPS_SelectionChanged` 0x40b998).
             for &opt in &WALL_FPS_OPTIONS {
                 let selected = if opt == 60 {
                     wall.fps == 60
@@ -675,7 +677,7 @@ fn devices_tab(ui: &mut Ui, state: &mut State) {
         ui.add_space(6.0);
         hint_text(
             ui,
-            "Contrast and brightness: -100 to 100 (default 0). Image quality: 1 to 100 (default 70).",
+            "Contrast and brightness: -100 to 100 (default 0). Image quality: 1 to 100 (missing registry value is set to 0.0 and clamped to the slider minimum 1).",
         );
     });
 
@@ -759,7 +761,7 @@ fn unassigned_tab(ui: &mut Ui, state: &mut State) {
                             c.id.to_uppercase(),
                             c.os.label(),
                             c.conn.label(),
-                            c.license.label(),
+                            c.license.label_for(c.os),
                             c.resolution_text()
                         ))
                         .size(11.5)
