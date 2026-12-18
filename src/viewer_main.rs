@@ -1,12 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Display Viewer - our own viewer app for the Display Console.
+//! Display Viewer — desktop viewer client for HKM DISPLAY CONSOLE.
 //!
-//! The viewer discovers consoles on the LAN (UDP broadcast on 28253, TCP
-//! 28252), authenticates with the encryption password, receives the streamed
-//! desktop and renders it. This mirrors the original spacedesk Viewer role:
-//! a separate program that connects to the Console (server) exactly like the
-//! original viewer app does.
+//! Discovers HKM DISPLAY CONSOLE hosts on the LAN (UDP 28253, TCP 28252),
+//! authenticates with an optional 8-character access code, and renders the
+//! streamed desktop frames in real time.
 
 mod backend;
 mod protocol;
@@ -61,8 +59,8 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([980.0, 640.0])
-        .with_min_inner_size([420.0, 320.0])
-        .with_title("Display Viewer")
+        .with_min_inner_size([440.0, 340.0])
+        .with_title("Display Viewer — HKM DISPLAY CONSOLE")
         .with_app_id("display-viewer");
 
     if shot_mode {

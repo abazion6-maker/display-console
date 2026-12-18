@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Desktop JVM test for the Android viewer's pure-Java protocol code.
- * Starts the real Display Console server (launched separately) and verifies:
+ * Connects to a running HKM DISPLAY CONSOLE server and verifies:
  *   - utility parsing / Base64 / proof values
  *   - full handshake + frame reception against a live console (when --live host:port[:password] is given)
  *
@@ -116,10 +116,10 @@ public final class ProtocolTest {
                 stageLog.set(stageLog.get() + "[" + stage + "] " + message + "\n");
                 System.out.println("  stage " + stage + " (+" + (System.currentTimeMillis() - startedAt) + "ms): " + message);
             }
-            @Override public void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived) {
+            @Override public void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived, double rttMs) {
                 if (firstJpeg.get() == null) firstJpeg.set(jpeg);
                 int n = frames.incrementAndGet();
-                System.out.println("  frame seq=" + seq + " bytes=" + jpeg.length + " fps=" + fps + " (+" + (System.currentTimeMillis() - startedAt) + "ms)");
+                System.out.println("  frame seq=" + seq + " bytes=" + jpeg.length + " fps=" + fps + " rtt=" + Math.round(rttMs) + "ms (+" + (System.currentTimeMillis() - startedAt) + "ms)");
                 if (n >= wantFrames) done.countDown();
             }
             @Override public void onError(String message) { error.set(message); done.countDown(); }
@@ -143,7 +143,7 @@ public final class ProtocolTest {
         ViewerClient client = new ViewerClient();
         client.start(host, port, "WRONG999", "JVM Protocol Test", new ViewerClient.Listener() {
             @Override public void onStage(String stage, String message) { }
-            @Override public void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived) { }
+            @Override public void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived, double rttMs) { }
             @Override public void onError(String message) { error.set(message); done.countDown(); }
             @Override public void onClosed(String reason) { error.set("closed: " + reason); done.countDown(); }
         });

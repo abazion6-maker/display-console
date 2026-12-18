@@ -1,30 +1,35 @@
 use crate::model::*;
 use crate::theme::*;
 use crate::widgets::*;
-use egui::{RichText, TextEdit, Ui};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, TextEdit, Ui, Vec2};
 
 pub fn ui(ui: &mut Ui, state: &mut State) {
-    page_title(ui, "Control", "Server, startup, encryption and maintenance");
-    ui.add_space(6.0);
+    page_title(
+        ui,
+        "Dashboard & Control",
+        "HKM DISPLAY CONSOLE command center, security and timing rules",
+    );
 
-    section_header(ui, "SERVER");
-    card(ui, |ui| {
+    let active = state.effective_server_running() && state.server_link_error.is_none();
+    hero_card(ui, active, |ui| {
         ui.horizontal(|ui| {
+            draw_beacon_emblem(ui, active, state.is_switching());
+            ui.add_space(6.0);
             ui.vertical(|ui| {
                 let (label, color) = if state.is_switching() {
-                    ("Server: switching...", WARN)
+                    ("HKM Sharing: Transitioning...", WARN)
                 } else if state.server_on {
                     (state.status_text(), ACCENT_BRIGHT)
                 } else {
-                    ("Server: OFF", TEXT_SECONDARY)
+                    ("HKM Sharing: Offline", TEXT_SECONDARY)
                 };
-                ui.label(RichText::new(label).size(18.0).strong().color(color));
+                ui.label(RichText::new(label).size(19.0).strong().color(color));
                 ui.label(
                     RichText::new(format!(
-                        "{} connected device(s)  ·  TCP port {}  ·  Video wall mode {}",
+                        "{} active viewer(s)  ·  TCP {}  ·  UDP {} discovery",
                         state.connected_count(),
-                        TCP_PORT,
-                        if state.videowall_enabled { "ON" } else { "OFF" }
+                        active_tcp_port(),
+                        crate::protocol::DISCOVERY_PORT,
                     ))
                     .size(12.0)
                     .color(TEXT_SECONDARY),
@@ -35,44 +40,96 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
                 if toggle(ui, &mut on).changed() {
                     state.request_server_toggle(on);
                 }
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.label(
                     RichText::new(if state.server_toggle_on() {
-                        "Server ON"
+                        "Sharing ON"
                     } else {
-                        "Server OFF"
+                        "Sharing OFF"
                     })
                     .size(13.0)
+                    .strong()
                     .color(TEXT_PRIMARY),
                 );
             });
         });
+
         if state.is_switching() {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(
-                    RichText::new("Applying change and restarting the server...")
-                        .size(12.0)
-                        .color(WARN),
-                );
-            });
+            ui.add_space(8.0);
+            shimmer_progress(ui, 0.6, "Synchronizing HKM sharing state...");
         }
         if let Some(msg) = &state.control_message {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             hint_text(ui, msg);
         }
     });
 
+    ui.add_space(10.0);
+    // Live KPI Telemetry Strip
+    let bps = state.total_bitrate_bps();
+    let fps = state.avg_fps();
+    let bitrate_val = if bps > 0 {
+        format_bits(bps)
+    } else {
+        "Idle".to_string()
+    };
+    let bitrate_sub = if fps > 0.0 {
+        format!("{:.1} fps avg", fps)
+    } else {
+        "No live frames".to_string()
+    };
+    let viewers_val = state.connected_count().to_string();
+    let viewers_sub = format!("{} total saved", state.clients.len());
+    let sec_val = if state.encryption_enabled {
+        "Protected"
+    } else {
+        "Open LAN"
+    };
+    let sec_sub = if state.encryption_enabled {
+        state.password.as_str()
+    } else {
+        "No password required"
+    };
+    let sec_col = if state.encryption_enabled {
+        WARN
+    } else {
+        ACCENT_BRIGHT
+    };
+    let wall_val = if state.effective_videowall_enabled() {
+        "Active"
+    } else {
+        "Standby"
+    };
+    let wall_sub = format!("{} wall(s) configured", state.walls.len());
+    ui.columns(4, |cols| {
+        metric_tile(
+            &mut cols[0],
+            "ACTIVE VIEWERS",
+            &viewers_val,
+            &viewers_sub,
+            ACCENT_BRIGHT,
+        );
+        metric_tile(
+            &mut cols[1],
+            "STREAM BITRATE",
+            &bitrate_val,
+            &bitrate_sub,
+            ACCENT,
+        );
+        metric_tile(&mut cols[2], "SECURITY", sec_val, sec_sub, sec_col);
+        metric_tile(&mut cols[3], "VIDEO WALL", wall_val, &wall_sub, NAV_ROOT);
+    });
+
     ui.add_space(12.0);
-    section_header(ui, "CONNECT A VIEWER");
+    section_header(ui, "VIEWER PAIRING");
     card(ui, |ui| {
         let host = crate::backend::hostname();
         let ip = crate::backend::primary_ipv4();
+        let port = active_tcp_port();
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{host}  ·  {ip}:{}", TCP_PORT))
-                    .size(14.0)
+                RichText::new(format!("{host}  ·  {ip}:{port}"))
+                    .size(14.5)
                     .strong()
                     .monospace()
                     .color(TEXT_TITLE),
@@ -86,14 +143,14 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             });
         });
         let pw = if state.encryption_enabled {
-            format!("Password required: {}", state.password)
+            format!("Access code: {}", state.password)
         } else {
-            "Password: not required (protection is OFF)".to_string()
+            "Access code: not required while protection is OFF".to_string()
         };
         ui.add(
             egui::Label::new(
                 RichText::new(format!(
-                    "Open Display Viewer, scan for this PC or type the address, then connect. {pw}"
+                    "Launch Display Viewer on desktop or Android, scan for {host} or type {ip}, then connect. {pw}."
                 ))
                 .size(12.0)
                 .color(TEXT_SECONDARY),
@@ -105,74 +162,87 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             error_text(
                 ui,
                 &format!(
-                    "Viewer link unavailable: port {TCP_PORT} is already in use by another program. Close it and restart Display Console."
+                    "Viewer listener unavailable: port {port} is already bound by another application."
                 ),
             );
             ui.add_space(4.0);
         }
         ui.horizontal_wrapped(|ui| {
-            if accent_button(ui, "Open connection guide").clicked() {
+            if accent_button(ui, "Open pairing guide").clicked() {
                 state.page = Page::ConnectViewer;
             }
-            if action_button(ui, "Open Display Viewer").clicked() {
+            if action_button(ui, "Launch Display Viewer").clicked() {
                 super::connect::open_viewer_app(state);
+            }
+            if action_button(ui, "Copy pairing info").clicked() {
+                ui.ctx()
+                    .copy_text(super::connect::connection_details_text(state));
+                state.notice = Some(Notice::ok("Connection details copied to the clipboard."));
             }
         });
     });
 
     ui.add_space(12.0);
-    section_header(ui, "STARTUP & ACCESS");
+    section_header(ui, "STARTUP, SECURITY & TIMERS");
     card(ui, |ui| {
-        let mut auto = state.auto_start;
-        let auto_trailing = if auto { "Automatic" } else { "Manual" };
-        if toggle_row(
-            ui,
-            "Automatic start at system boot",
-            &mut auto,
-            auto_trailing,
-        ) {
-            state.auto_start = auto;
-            state.control_message = Some(format!(
-                "Start type set to {}.",
-                if auto { "Automatic" } else { "Manual" }
-            ));
-        }
+        let server_ready = state.server_on && !state.is_switching();
+        ui.add_enabled_ui(server_ready, |ui| {
+            let mut auto = state.auto_start;
+            let auto_trailing = if auto { "Automatic" } else { "Manual" };
+            if toggle_row(
+                ui,
+                "Automatic start at system boot",
+                &mut auto,
+                auto_trailing,
+            ) {
+                state.auto_start = auto;
+                state.control_message = Some(format!(
+                    "Start type set to {}.",
+                    if auto { "Automatic" } else { "Manual" }
+                ));
+            }
 
-        ui.add_space(4.0);
-        let mut enc = state.encryption_enabled;
-        let enc_trailing = if enc { "ON" } else { "OFF" };
-        if toggle_row(
-            ui,
-            "Password protection and encryption",
-            &mut enc,
-            enc_trailing,
-        ) {
-            state.set_encryption(enc);
-        }
+            ui.add_space(4.0);
+            let mut enc = state.encryption_enabled;
+            let enc_trailing = if enc { "ON" } else { "OFF" };
+            if toggle_row(
+                ui,
+                "Password protection (SHA-256 handshake)",
+                &mut enc,
+                enc_trailing,
+            ) {
+                state.set_encryption(enc);
+            }
 
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Encryption password")
-                    .size(12.5)
-                    .color(TEXT_SECONDARY),
-            );
-            ui.add_space(6.0);
-            ui.add_enabled_ui(state.encryption_enabled, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Access code")
+                        .size(12.5)
+                        .color(TEXT_SECONDARY),
+                );
+                ui.add_space(6.0);
                 ui.add(
                     TextEdit::singleline(&mut state.password)
                         .desired_width(110.0)
                         .font(egui::TextStyle::Monospace)
-                        .char_limit(8),
+                        .char_limit(8)
+                        .interactive(false),
                 );
+                if action_button(ui, "Generate new").clicked() {
+                    state.generate_password();
+                }
             });
-            if action_button(ui, "New").clicked() {
-                state.generate_password();
-            }
         });
+        if !server_ready {
+            hint_text(
+                ui,
+                "Switch sharing ON to edit startup, access-code and timeout settings.",
+            );
+        }
         hint_text(
             ui,
-            "8 uppercase hexadecimal characters (0-9, A-F). Toggling restarts the server.",
+            "8 uppercase hex characters (0-9, A-F). Switching password protection restarts the listener briefly.",
         );
 
         ui.add_space(10.0);
@@ -180,85 +250,87 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
         ui.add_space(6.0);
 
         ui.label(
-            RichText::new("CONNECTION DELAYS")
-                .size(12.5)
+            RichText::new("DISCONNECT & TIMEOUT RULES")
+                .size(12.0)
                 .strong()
-                .color(ACCENT),
+                .color(ACCENT_BRIGHT),
         );
         hint_text(
             ui,
-            "Press Enter to apply. Use -1 for infinite delay; invalid values keep the previous setting.",
+            "Press Enter to apply. Use -1 for infinite delay; invalid inputs restore the saved value.",
         );
         ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [170.0, 20.0],
-                egui::Label::new(
-                    RichText::new("Connection loss delay")
-                        .size(13.0)
-                        .color(TEXT_PRIMARY),
-                ),
-            );
-            let resp = ui.add(
-                TextEdit::singleline(&mut state.loss_delay_input)
-                    .desired_width(64.0)
-                    .font(egui::TextStyle::Monospace),
-            );
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                state.apply_loss_delay();
+        ui.add_enabled_ui(server_ready, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [175.0, 20.0],
+                    egui::Label::new(
+                        RichText::new("Connection loss delay")
+                            .size(13.0)
+                            .color(TEXT_PRIMARY),
+                    ),
+                );
+                let resp = ui.add(
+                    TextEdit::singleline(&mut state.loss_delay_input)
+                        .desired_width(64.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    state.apply_loss_delay();
+                }
+                ui.label(RichText::new("sec").size(12.0).color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(format!("Saved: {}", delay_label(state.loss_delay_ms)))
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                );
+            });
+            if let Some(h) = &state.loss_delay_hint {
+                if h.starts_with('*') {
+                    error_text(ui, h);
+                } else {
+                    ok_text(ui, h);
+                }
             }
-            ui.label(RichText::new("sec").size(12.0).color(TEXT_SECONDARY));
-            ui.label(
-                RichText::new(format!("Current: {}", delay_label(state.loss_delay_ms)))
-                    .size(11.5)
-                    .color(TEXT_MUTED),
-            );
-        });
-        if let Some(h) = &state.loss_delay_hint {
-            if h.starts_with('*') {
-                error_text(ui, h);
-            } else {
-                ok_text(ui, h);
-            }
-        }
 
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [170.0, 20.0],
-                egui::Label::new(
-                    RichText::new("Connection close delay")
-                        .size(13.0)
-                        .color(TEXT_PRIMARY),
-                ),
-            );
-            let resp = ui.add(
-                TextEdit::singleline(&mut state.close_delay_input)
-                    .desired_width(64.0)
-                    .font(egui::TextStyle::Monospace),
-            );
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                state.apply_close_delay();
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [175.0, 20.0],
+                    egui::Label::new(
+                        RichText::new("Connection close delay")
+                            .size(13.0)
+                            .color(TEXT_PRIMARY),
+                    ),
+                );
+                let resp = ui.add(
+                    TextEdit::singleline(&mut state.close_delay_input)
+                        .desired_width(64.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    state.apply_close_delay();
+                }
+                ui.label(RichText::new("sec").size(12.0).color(TEXT_SECONDARY));
+                ui.label(
+                    RichText::new(format!("Saved: {}", seconds_label(state.close_delay_s)))
+                        .size(11.5)
+                        .color(TEXT_MUTED),
+                );
+            });
+            if let Some(h) = &state.close_delay_hint {
+                if h.starts_with('*') {
+                    error_text(ui, h);
+                } else {
+                    ok_text(ui, h);
+                }
             }
-            ui.label(RichText::new("sec").size(12.0).color(TEXT_SECONDARY));
-            ui.label(
-                RichText::new(format!("Current: {}", seconds_label(state.close_delay_s)))
-                    .size(11.5)
-                    .color(TEXT_MUTED),
-            );
         });
-        if let Some(h) = &state.close_delay_hint {
-            if h.starts_with('*') {
-                error_text(ui, h);
-            } else {
-                ok_text(ui, h);
-            }
-        }
     });
 
     ui.add_space(12.0);
-    section_header(ui, "MAINTENANCE");
+    section_header(ui, "CONFIGURATION & MAINTENANCE");
     card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             if action_button(ui, "Clear console settings").clicked() {
@@ -266,29 +338,75 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
                     kind: ConfirmKind::ClearSettings,
                 });
             }
-            if action_button(ui, "Clear Windows display settings").clicked() {
+            if action_button(ui, "Clear display wall layout").clicked() {
                 state.confirm = Some(ConfirmDialog {
                     kind: ConfirmKind::ClearDisplaySettings,
                 });
             }
-            if action_button(ui, "Export console settings").clicked() {
+            if action_button(ui, "Export JSON snapshot").clicked() {
                 state.export_settings();
             }
         });
         ui.add_space(6.0);
         hint_text(
             ui,
-            "Export saves a JSON snapshot (display-console-settings.json) in the current folder.",
+            "Settings, wall layouts, and viewer history are persisted locally in SQLite without altering system registry keys.",
         );
-        hint_text(
-            ui,
-            "This version is a local simulation: it does not change Windows services, registry entries or display drivers.",
-        );
-        if let Some(msg) = &state.control_message {
-            if msg.starts_with("Export") || msg.starts_with("Console settings cleared") {
-                ui.add_space(5.0);
-                ui.label(RichText::new(msg).size(12.0).color(ACCENT_BRIGHT));
-            }
-        }
     });
+}
+
+fn draw_beacon_emblem(ui: &mut Ui, active: bool, switching: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    let t = ui.input(|i| i.time) as f32;
+
+    if active || switching {
+        let base_c = if switching { WARN } else { ACCENT_BRIGHT };
+        for ring in 0..2 {
+            let phase = (t * 0.9 + ring as f32 * 0.5).fract();
+            let rad = 18.0 + phase * 10.0;
+            let alpha = ((1.0 - phase) * 110.0) as u8;
+            p.circle_stroke(
+                c,
+                rad,
+                Stroke::new(
+                    1.4_f32,
+                    Color32::from_rgba_unmultiplied(base_c.r(), base_c.g(), base_c.b(), alpha),
+                ),
+            );
+        }
+    }
+
+    p.rect_filled(
+        Rect::from_center_size(c, Vec2::new(40.0, 40.0)),
+        CornerRadius::same(11),
+        if active {
+            Color32::from_rgb(20, 56, 128)
+        } else {
+            BG_CARD_SOFT
+        },
+    );
+    p.rect_stroke(
+        Rect::from_center_size(c, Vec2::new(40.0, 40.0)),
+        CornerRadius::same(11),
+        Stroke::new(
+            1.2_f32,
+            if switching {
+                WARN
+            } else if active {
+                ACCENT_BRIGHT
+            } else {
+                BORDER_SOFT
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        c,
+        Align2::CENTER_CENTER,
+        "HKM",
+        FontId::new(12.0, egui::FontFamily::Monospace),
+        Color32::WHITE,
+    );
 }

@@ -10,8 +10,8 @@ mod widgets;
 
 use eframe::egui;
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Id, Key, Layout, Margin, RichText, Sense, Stroke,
-    Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect, RichText,
+    Sense, Stroke, Ui, Vec2,
 };
 use model::*;
 use std::path::PathBuf;
@@ -119,7 +119,7 @@ struct ConsoleApp {
     server: Option<crate::backend::ServerHandle>,
     shared: crate::backend::ServerShared,
     db: Option<crate::db::Db>,
-    pending_save: bool,
+    last_saved_fp: String,
 }
 
 impl ConsoleApp {
@@ -135,27 +135,47 @@ impl ConsoleApp {
         let shared = crate::backend::ServerShared {
             inner: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         };
-        // Start the TCP server so real viewers can connect; it runs in a
-        // background thread and stays in sync with the UI state.
-        let password = std::sync::Arc::new(std::sync::Mutex::new(
-            crate::model::random_password(),
-        ));
-        let (server, server_error) = match crate::backend::start_server(shared.clone(), password) {
-            Ok(handle) => (Some(handle), None),
+
+        let (mut db, db_err) = match crate::db::Db::open(&crate::model::data_dir()) {
+            Ok(d) => (Some(d), None),
             Err(e) => {
-                eprintln!("Display Console server could not start: {e}");
+                eprintln!("HKM DISPLAY CONSOLE database error: {e}");
                 (None, Some(e))
             }
         };
-        let db = crate::db::Db::open(&crate::model::data_dir()).ok();
-        let mut state = State::new();
+
+        let mut state = State::new_with_db(db.as_ref());
+        state.db_error = db_err;
+
+        // Flush initial persisted defaults once so DB reflects current password/walls.
+        if let Some(d) = db.as_mut() {
+            if let Err(e) = state.flush_to_db(d) {
+                state.db_error = Some(e);
+            }
+        }
+        let last_saved_fp = state.persisted_fingerprint();
+
+        let password = std::sync::Arc::new(std::sync::Mutex::new(state.password.clone()));
+        let (server, server_error) = match crate::backend::start_server_with_config(
+            shared.clone(),
+            password,
+            state.effective_server_running(),
+            state.encryption_enabled,
+            state.effective_server_running() && state.lan_enabled,
+        ) {
+            Ok(handle) => (Some(handle), None),
+            Err(e) => {
+                eprintln!("HKM DISPLAY CONSOLE server could not start: {e}");
+                (None, Some(e))
+            }
+        };
         state.server_link_error = server_error;
+
         if no_tour {
             state.tour_active = false;
         }
         if let Some(page) = startup_page {
             state.page = page;
-            // An explicit startup page asks for that page directly, not the tour overlay.
             state.tour_active = false;
         }
         if force_tour {
@@ -164,6 +184,7 @@ impl ConsoleApp {
                 state.tour_goto(step);
             }
         }
+
         Self {
             state,
             shot: shot_path.map(|path| ShotState {
@@ -175,7 +196,7 @@ impl ConsoleApp {
             server,
             shared,
             db,
-            pending_save: false,
+            last_saved_fp,
         }
     }
 
@@ -226,135 +247,64 @@ impl ConsoleApp {
         }
     }
 
-    /// Cheap change detection: returns true when the persisted settings
-    /// snapshot differs from the current UI state, so we only write the DB
-    /// when something actually changed.
-    fn state_should_save(&self) -> bool {
-        let s = &self.state;
-        let d = self.db.as_ref();
-        let Some(d) = d else { return false };
-        let now_on = if s.server_on { "1" } else { "0" };
-        let now_enc = if s.encryption_enabled { "1" } else { "0" };
-        let now_lan = if s.lan_enabled { "1" } else { "0" };
-        let now_ua = if s.usb_android_enabled { "1" } else { "0" };
-        let now_ui = if s.usb_ios_enabled { "1" } else { "0" };
-        let now_vw = if s.videowall_enabled { "1" } else { "0" };
-        d.setting_get("server_on", "1") != now_on
-            || d.setting_get("encryption_enabled", "0") != now_enc
-            || d.setting_get("lan_enabled", "1") != now_lan
-            || d.setting_get("usb_android_enabled", "0") != now_ua
-            || d.setting_get("usb_ios_enabled", "0") != now_ui
-            || d.setting_get("videowall_enabled", "1") != now_vw
-            || d.setting_get("tour_done", "0") != if s.tour_done { "1" } else { "0" }
-            || d.setting_get("password", "") != s.password
-            || d.setting_get("loss_delay_ms", &crate::model::DEFAULT_LOSS_DELAY_MS.to_string())
-                != s.loss_delay_ms.to_string()
-            || d.setting_get("close_delay_s", &crate::model::DEFAULT_CLOSE_DELAY_S.to_string())
-                != s.close_delay_s.to_string()
-    }
-
     fn chrome(&mut self, ctx: &egui::Context) {
-        let compact = ctx.screen_rect().height() < 450.0;
-        let header_h = if compact { 60.0 } else { 72.0 };
+        let compact = ctx.screen_rect().height() < 470.0;
+        let header_h = if compact { 58.0 } else { 68.0 };
 
-        egui::TopBottomPanel::top("app_header")
+        egui::TopBottomPanel::top("hkm_header")
             .exact_height(header_h)
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(HEADER_BG)
-                    .inner_margin(Margin::symmetric(16, 8))
-                    .stroke(Stroke::new(1.0, Color32::from_rgb(0, 78, 25))),
+                    .inner_margin(Margin::symmetric(18, 9))
+                    .stroke(Stroke::new(1.0_f32, BORDER)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let icon_size = if compact { 30.0 } else { 38.0 };
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(icon_size, icon_size), Sense::hover());
-                    let p = ui.painter();
-                    p.rect_filled(
-                        rect,
-                        CornerRadius::same(8),
-                        Color32::from_rgb(1, 82, 28),
-                    );
-                    p.rect_stroke(
-                        rect,
-                        CornerRadius::same(8),
-                        Stroke::new(1.0, ACCENT_BRIGHT),
-                        egui::StrokeKind::Inside,
-                    );
-                    // Simple monitor glyph
-                    let c = rect.center();
-                    let screen = egui::Rect::from_center_size(
-                        c + Vec2::new(0.0, -2.5),
-                        Vec2::new(icon_size * 0.55, icon_size * 0.38),
-                    );
-                    p.rect_stroke(
-                        screen,
-                        CornerRadius::same(2),
-                        Stroke::new(1.6, Color32::WHITE),
-                        egui::StrokeKind::Inside,
-                    );
-                    p.line_segment(
-                        [
-                            c + Vec2::new(0.0, screen.bottom() - c.y),
-                            c + Vec2::new(0.0, screen.bottom() - c.y + 4.0),
-                        ],
-                        Stroke::new(1.6, Color32::WHITE),
-                    );
-                    p.line_segment(
-                        [
-                            c + Vec2::new(-5.0, screen.bottom() - c.y + 4.0),
-                            c + Vec2::new(5.0, screen.bottom() - c.y + 4.0),
-                        ],
-                        Stroke::new(1.6, Color32::WHITE),
-                    );
-
-                    ui.add_space(6.0);
+                    paint_hkm_logo(ui, if compact { 32.0 } else { 40.0 }, self.state.effective_server_running());
+                    ui.add_space(8.0);
                     ui.vertical(|ui| {
                         if compact {
-                            ui.add_space(4.0);
+                            ui.add_space(2.0);
                         }
                         ui.label(
-                            RichText::new("Display Console")
-                                .size(if compact { 17.0 } else { 21.0 })
+                            RichText::new("HKM DISPLAY CONSOLE")
+                                .size(if compact { 16.5 } else { 20.0 })
                                 .strong()
-                                .color(TEXT_TITLE),
+                                .color(Color32::WHITE),
                         );
                         if !compact {
                             ui.label(
                                 RichText::new(
-                                    "Share this computer's desktop with tablets, phones and other PCs",
+                                    "Multi-display workspace streaming & video wall control",
                                 )
                                 .size(11.5)
-                                .color(Color32::from_rgb(196, 230, 204)),
+                                .color(TEXT_TITLE),
                             );
                         }
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let status = self.state.status_text();
+                        let active = self.state.effective_server_running();
                         let (color, bg) = if self.state.is_switching() {
-                            (WARN, Color32::from_rgba_unmultiplied(236, 184, 82, 36))
-                        } else if self.state.server_on {
-                            (
-                                ACCENT_BRIGHT,
-                                Color32::from_rgba_unmultiplied(108, 191, 130, 36),
-                            )
+                            (WARN, Color32::from_rgba_unmultiplied(245, 158, 11, 32))
+                        } else if active {
+                            (ACCENT_BRIGHT, Color32::from_rgba_unmultiplied(56, 189, 248, 32))
                         } else {
-                            (TEXT_MUTED, Color32::from_rgba_unmultiplied(120, 146, 126, 36))
+                            (TEXT_MUTED, Color32::from_rgba_unmultiplied(100, 118, 148, 32))
                         };
-                        Frame::none()
+                        Frame::NONE
                             .fill(bg)
-                            .stroke(Stroke::new(1.0, color))
-                            .corner_radius(CornerRadius::same(11))
-                            .inner_margin(Margin::symmetric(10, 5))
+                            .stroke(Stroke::new(1.0_f32, color))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::symmetric(11, 5))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    let (r, _) = ui.allocate_exact_size(
-                                        Vec2::new(9.0, 9.0),
-                                        Sense::hover(),
-                                    );
-                                    ui.painter().circle_filled(r.center(), 3.5, color);
+                                    pulse_dot(ui, color, active && !self.state.is_switching());
+                                    if active && self.state.connected_count() > 0 {
+                                        signal_bars(ui, true, ACCENT_BRIGHT);
+                                    }
                                     ui.label(
                                         RichText::new(status)
                                             .size(12.0)
@@ -364,71 +314,68 @@ impl ConsoleApp {
                                 });
                             });
                         ui.add_space(8.0);
-                        if action_button(ui, "Take the tour").clicked() {
+                        if action_button(ui, "Guided Tour").clicked() {
                             self.state.start_tour();
                         }
                         if !compact && self.state.diagnostic_on {
                             ui.add_space(8.0);
-                            Frame::none()
-                                .fill(Color32::from_rgba_unmultiplied(236, 184, 82, 28))
-                                .stroke(Stroke::new(1.0, WARN))
-                                .corner_radius(CornerRadius::same(11))
-                                .inner_margin(Margin::symmetric(10, 5))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new("Diagnostic collection ON")
-                                            .size(11.5)
-                                            .color(WARN),
-                                    );
-                                });
+                            status_pill(ui, "Diagnostic Recording", WARN);
                         }
                     });
                 });
             });
 
-        egui::TopBottomPanel::bottom("app_footer")
-            .exact_height(30.0)
+        egui::TopBottomPanel::bottom("hkm_telemetry_bar")
+            .exact_height(32.0)
             .frame(
-                Frame::none()
-                    .fill(BG_CARD_SOFT)
-                    .inner_margin(Margin::symmetric(12, 5))
-                    .stroke(Stroke::new(1.0, BORDER_SOFT)),
+                Frame::NONE
+                    .fill(BG_SIDEBAR)
+                    .inner_margin(Margin::symmetric(14, 5))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SOFT)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    footer_indicator(
-                        ui,
-                        "USB Android",
-                        !self.state.is_switching() && self.state.effective_usb_android_enabled(),
+                    ui.label(
+                        RichText::new(format!("HKM DISPLAY CONSOLE v{}", model::APP_VERSION))
+                            .size(11.0)
+                            .strong()
+                            .color(TEXT_TITLE),
                     );
-                    footer_indicator(
-                        ui,
-                        "USB iOS",
-                        !self.state.is_switching() && self.state.effective_usb_ios_enabled(),
-                    );
-                    // Diagnostic light is not server-gated; it follows DiagnosticEnabled only
-                    // (MainWindow.StatusBarUpdate 0x060001a5 @ 0x4144ac).
-                    footer_indicator(
-                        ui,
-                        "Diagnostic",
-                        !self.state.is_switching() && self.state.diagnostic_on,
-                    );
-                    footer_indicator(
-                        ui,
-                        "Videowall",
-                        !self.state.is_switching() && self.state.effective_videowall_enabled(),
-                    );
-                    footer_indicator(
-                        ui,
-                        "Server",
-                        !self.state.is_switching() && self.state.effective_server_running(),
-                    );
+                    ui.label(RichText::new("·").color(TEXT_MUTED));
+                    if self.state.db_error.is_some() {
+                        ui.label(
+                            RichText::new("Persistence degraded (DB error)")
+                                .size(11.0)
+                                .color(ERROR),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("SQLite synced")
+                                .size(11.0)
+                                .color(ACCENT_BRIGHT),
+                        );
+                    }
+                    let bps = self.state.total_bitrate_bps();
+                    if bps > 0 {
+                        ui.label(RichText::new("·").color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {:.1} fps",
+                                format_bits(bps),
+                                self.state.avg_fps()
+                            ))
+                            .size(11.0)
+                            .monospace()
+                            .color(TEXT_PRIMARY),
+                        );
+                    }
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.horizontal(|ui| {
                             if self.state.update_available {
                                 if action_button(
                                     ui,
-                                    &format!("New version {} available", self.state.update_version),
+                                    &format!("Update {} ready", self.state.update_version),
                                 )
                                 .clicked()
                                 {
@@ -437,43 +384,55 @@ impl ConsoleApp {
                                         let _ = webbrowser::open(&msi);
                                     });
                                     self.state.notice = Some(model::Notice::ok(format!(
-                                        "Opening the download for version {}...",
+                                        "Opening update {}...",
                                         self.state.update_version
                                     )));
                                 }
+                            } else if self.state.update_checking {
+                                ui.label(
+                                    RichText::new("Checking releases...")
+                                        .size(10.5)
+                                        .color(ACCENT_BRIGHT),
+                                );
                             } else if self.state.update_error.is_some() {
                                 ui.label(
-                                    RichText::new("Update check failed")
+                                    RichText::new("Update server unreachable")
                                         .size(10.5)
                                         .color(WARN),
                                 );
+                            } else if self.state.update_checked {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Up to date (v{})",
+                                        backend::APP_VERSION
+                                    ))
+                                    .size(10.5)
+                                    .color(ACCENT_BRIGHT),
+                                );
                             }
-                            if action_button(ui, "Check for updates").clicked() {
+                            let btn_label = if self.state.update_checking {
+                                "Checking..."
+                            } else {
+                                "Check updates"
+                            };
+                            if action_button(ui, btn_label).clicked() {
                                 self.state.check_for_updates();
                             }
-                            ui.label(
-                                RichText::new(format!(
-                                    "Version {} (Expiry of free version: Dec 31, 2027)",
-                                    model::APP_VERSION
-                                ))
-                                .size(10.5)
-                                .color(TEXT_MUTED),
-                            );
                         });
                     });
                 });
             });
 
-        egui::SidePanel::left("nav_sidebar")
+        egui::SidePanel::left("hkm_workspace_rail")
             .resizable(true)
-            .default_width(272.0)
-            .min_width(200.0)
-            .max_width(440.0)
+            .default_width(248.0)
+            .min_width(205.0)
+            .max_width(340.0)
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(8, 6))
-                    .stroke(Stroke::new(1.0, BORDER_SOFT)),
+                    .inner_margin(Margin::symmetric(10, 10))
+                    .stroke(Stroke::new(1.0_f32, BORDER_SOFT)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -485,9 +444,9 @@ impl ConsoleApp {
 
         egui::CentralPanel::default()
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(BG_MAIN)
-                    .inner_margin(Margin::symmetric(18, 14)),
+                    .inner_margin(Margin::symmetric(20, 16)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical()
@@ -511,26 +470,54 @@ impl ConsoleApp {
     }
 }
 
-fn footer_indicator(ui: &mut Ui, label: &str, on: bool) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
-        ui.painter().circle_filled(
-            rect.center(),
-            3.5,
-            if on { FOOTER_LIT } else { FOOTER_DIM },
+fn paint_hkm_logo(ui: &mut Ui, size: f32, active: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(size, size), Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+
+    p.rect_filled(rect, CornerRadius::same(10), HEADER_BG_DARK);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(10),
+        Stroke::new(
+            1.4_f32,
+            if active { ACCENT_BRIGHT } else { BORDER_SOFT },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    // Animated broadcast wave arc inside emblem
+    let t = ui.input(|i| i.time) as f32;
+    let ring_alpha = if active {
+        (110.0 + 90.0 * (t * 2.5).sin().abs()) as u8
+    } else {
+        80
+    };
+    let screen = Rect::from_center_size(c + Vec2::new(-2.5, 0.0), Vec2::new(size * 0.44, size * 0.34));
+    p.rect_stroke(
+        screen,
+        CornerRadius::same(2),
+        Stroke::new(1.6_f32, Color32::WHITE),
+        egui::StrokeKind::Inside,
+    );
+    let arc_c = Pos2::new(screen.right() + 3.0, c.y);
+    for step in 0..2 {
+        let r = 3.5 + step as f32 * 3.5;
+        let a = Color32::from_rgba_unmultiplied(56, 189, 248, ring_alpha);
+        p.line_segment(
+            [arc_c + Vec2::new(0.0, -r), arc_c + Vec2::new(2.2, 0.0)],
+            Stroke::new(1.5_f32, a),
         );
-        ui.label(
-            RichText::new(format!("{}: {}", label, if on { "ON" } else { "OFF" }))
-                .size(10.5)
-                .color(if on { TEXT_SECONDARY } else { TEXT_MUTED }),
+        p.line_segment(
+            [arc_c + Vec2::new(2.2, 0.0), arc_c + Vec2::new(0.0, r)],
+            Stroke::new(1.5_f32, a),
         );
-    });
-    ui.add_space(2.0);
+    }
+    let _ = FontId::default();
 }
 
 impl eframe::App for ConsoleApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Keep the viewer-session list and the SQLite store in sync.
         self.state.sync_viewer_sessions(&self.shared);
         if let Some(server) = &self.server {
             server.set_password(&self.state.password);
@@ -548,40 +535,49 @@ impl eframe::App for ConsoleApp {
         panels::modals(ctx, &mut self.state);
         panels::tour::ui(ctx, &mut self.state);
 
-        // Persist on user-visible changes (compare a cheap snapshot).
-        if self.pending_save || self.state_should_save() {
-            self.state.save_persisted();
-            self.pending_save = false;
+        // Persist only when the persisted state fingerprint actually changed.
+        let fp = self.state.persisted_fingerprint();
+        if fp != self.last_saved_fp {
+            if let Some(db) = self.db.as_mut() {
+                match self.state.flush_to_db(db) {
+                    Ok(()) => {
+                        self.state.db_error = None;
+                        self.last_saved_fp = self.state.persisted_fingerprint();
+                    }
+                    Err(e) => {
+                        self.state.db_error = Some(e);
+                    }
+                }
+            } else {
+                self.last_saved_fp = fp;
+            }
         }
 
-        // Transient notice toast
         if let Some(notice) = self.state.notice.clone() {
             let color = if notice.error { ERROR } else { ACCENT_BRIGHT };
             let bg = if notice.error {
-                Color32::from_rgb(52, 20, 18)
+                Color32::from_rgb(56, 20, 26)
             } else {
-                Color32::from_rgb(12, 46, 20)
+                Color32::from_rgb(13, 34, 68)
             };
             egui::Area::new(Id::new("notice_toast"))
                 .order(egui::Order::Foreground)
-                .anchor(Align2::CENTER_BOTTOM, [0.0, -42.0])
+                .anchor(Align2::CENTER_BOTTOM, [0.0, -44.0])
                 .show(ctx, |ui| {
-                    Frame::none()
+                    Frame::NONE
                         .fill(bg)
-                        .stroke(Stroke::new(1.0, color))
-                        .corner_radius(CornerRadius::same(8))
+                        .stroke(Stroke::new(1.2_f32, color))
+                        .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::symmetric(14, 9))
                         .show(ui, |ui| {
                             ui.set_max_width(560.0);
                             ui.horizontal(|ui| {
-                                let (r, _) =
-                                    ui.allocate_exact_size(Vec2::new(9.0, 9.0), Sense::hover());
-                                ui.painter().circle_filled(r.center(), 4.0, color);
+                                pulse_dot(ui, color, true);
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&notice.text)
                                             .size(12.5)
-                                            .color(Color32::from_rgb(232, 244, 234)),
+                                            .color(TEXT_PRIMARY),
                                     )
                                     .wrap(),
                                 );
@@ -590,14 +586,27 @@ impl eframe::App for ConsoleApp {
                 });
         }
 
-        // Keep the event loop alive: continuous frames for screenshot capture,
-        // faster ticks while animating, otherwise a light periodic refresh.
         if self.shot.is_some() {
             ctx.request_repaint();
-        } else if self.state.needs_animation() || self.state.diag_progress.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(30));
+        } else if self.state.needs_animation()
+            || self.state.diag_progress.is_some()
+            || self.state.effective_server_running()
+        {
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(db) = self.db.as_mut() {
+            for c in &mut self.state.clients {
+                c.connected = false;
+            }
+            let _ = self.state.flush_to_db(db);
+        }
+        if let Some(server) = &self.server {
+            server.stop();
         }
     }
 }
@@ -606,15 +615,14 @@ fn main() -> eframe::Result<()> {
     let opts = parse_options();
     let shot_mode = opts.screenshot.is_some();
 
-    let size = opts.size.unwrap_or([920.0, 700.0]);
+    let size = opts.size.unwrap_or([1040.0, 720.0]);
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size(size)
-        .with_min_inner_size([480.0, 400.0])
-        .with_title("Display Console")
-        .with_app_id("display-console");
+        .with_min_inner_size([540.0, 440.0])
+        .with_title("HKM DISPLAY CONSOLE")
+        .with_app_id("hkm-display-console");
 
     if shot_mode {
-        // Screenshot mode: never steal focus, and stay behind other windows on Windows.
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
         {
@@ -633,7 +641,7 @@ fn main() -> eframe::Result<()> {
     let startup_page = opts.page;
     let tour_step = opts.tour_step;
     eframe::run_native(
-        "Display Console",
+        "HKM DISPLAY CONSOLE",
         options,
         Box::new(move |cc| {
             Ok(Box::new(ConsoleApp::new(

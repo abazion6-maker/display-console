@@ -6,19 +6,18 @@ use egui::{RichText, Ui};
 pub fn ui(ui: &mut Ui, state: &mut State, tab: InterfaceTab) {
     page_title(
         ui,
-        "Communication Interfaces",
-        "Network adapters and USB cable channels",
+        "Network & USB Channels",
+        "Manage LAN adapters, active TCP sockets and USB driver links",
     );
-    ui.add_space(6.0);
 
     ui.horizontal(|ui| {
-        if tab_button(ui, "LAN Network Adapters", tab == InterfaceTab::Lan).clicked() {
+        if tab_button(ui, "LAN & Wi-Fi", tab == InterfaceTab::Lan).clicked() {
             state.page = Page::Interfaces(InterfaceTab::Lan);
         }
-        if tab_button(ui, "USB Cable Driver Android", tab == InterfaceTab::Android).clicked() {
+        if tab_button(ui, "Android USB", tab == InterfaceTab::Android).clicked() {
             state.page = Page::Interfaces(InterfaceTab::Android);
         }
-        if tab_button(ui, "USB Cable Driver iOS", tab == InterfaceTab::Ios).clicked() {
+        if tab_button(ui, "iOS USB", tab == InterfaceTab::Ios).clicked() {
             state.page = Page::Interfaces(InterfaceTab::Ios);
         }
     });
@@ -32,80 +31,110 @@ pub fn ui(ui: &mut Ui, state: &mut State, tab: InterfaceTab) {
 }
 
 fn lan_tab(ui: &mut Ui, state: &mut State) {
+    let port = active_tcp_port();
     section_header(ui, "LOCAL AREA NETWORK");
     card(ui, |ui| {
+        let server_ready =
+            state.server_on && !state.is_switching() && state.switch_progress.is_none();
         let mut on = state.lan_enabled;
         let trailing = if on { "ON" } else { "OFF" };
-        if toggle_row(
-            ui,
-            "Enable Local Area Network connection",
-            &mut on,
-            trailing,
-        ) {
-            state.lan_enabled = on;
-            state.notice = Some(Notice::ok(if on {
-                "Local Area Network connection enabled."
-            } else {
-                "Local Area Network connection disabled."
-            }));
+        ui.add_enabled_ui(server_ready, |ui| {
+            if toggle_row(
+                ui,
+                "Allow LAN discovery and viewer streaming",
+                &mut on,
+                trailing,
+            ) {
+                state.request_interface_toggle(SwitchKind::Lan);
+            }
+        });
+        if let Some(prog) = state.switch_progress.filter(|p| p.kind == SwitchKind::Lan) {
+            ui.add_space(8.0);
+            shimmer_progress(
+                ui,
+                prog.fraction(),
+                &format!(
+                    "Applying {}... {:.1}s remaining, then refreshing listener.",
+                    prog.kind.label(),
+                    prog.remaining_secs()
+                ),
+            );
+        } else if !state.server_on {
+            ui.add_space(4.0);
+            hint_text(ui, "Switch sharing ON in Dashboard & Control to modify LAN settings.");
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("LAN status:")
+                RichText::new("LAN channel:")
                     .size(12.0)
                     .color(TEXT_SECONDARY),
             );
-            if state.lan_enabled {
-                status_pill(ui, "Connected", ACCENT_BRIGHT);
+            if state.lan_enabled && state.server_on {
+                status_pill(ui, "Active", ACCENT_BRIGHT);
             } else {
                 status_pill(ui, "Disabled", TEXT_MUTED);
             }
             ui.add_space(8.0);
             ui.label(
-                RichText::new(format!("Discovery / TCP port: {}", TCP_PORT))
-                    .size(12.0)
-                    .color(TEXT_SECONDARY),
+                RichText::new(format!(
+                    "TCP {port} · UDP {} broadcast",
+                    crate::protocol::DISCOVERY_PORT
+                ))
+                .size(12.0)
+                .color(TEXT_SECONDARY),
             );
         });
         if !state.lan_enabled {
             ui.add_space(4.0);
             error_text(
                 ui,
-                "LAN connection is switched OFF. Network devices cannot discover or connect to this console.",
+                "LAN discovery and network viewer connections are paused while disabled.",
             );
         }
     });
 
     ui.add_space(12.0);
-    section_header(ui, "NETWORK ADAPTERS");
+    section_header(ui, "DETECTED NETWORK ADAPTERS");
     for adapter in &state.adapters {
         soft_card(ui, |ui| {
             ui.horizontal(|ui| {
+                pulse_dot(
+                    ui,
+                    if state.lan_enabled { ACCENT_BRIGHT } else { TEXT_MUTED },
+                    state.lan_enabled && state.server_on,
+                );
                 ui.label(
                     RichText::new(&adapter.name)
-                        .size(14.5)
+                        .size(14.0)
                         .strong()
                         .color(TEXT_TITLE),
                 );
-                ui.add_space(6.0);
-                status_pill(
-                    ui,
-                    if state.lan_enabled { "Enabled" } else { "Disabled" },
-                    if state.lan_enabled { ACCENT_BRIGHT } else { TEXT_MUTED },
-                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    status_pill(
+                        ui,
+                        if state.lan_enabled { "Enabled" } else { "Disabled" },
+                        if state.lan_enabled {
+                            ACCENT_BRIGHT
+                        } else {
+                            TEXT_MUTED
+                        },
+                    );
+                });
             });
             ui.label(
                 RichText::new(&adapter.description)
-                    .size(12.0)
+                    .size(11.5)
                     .color(TEXT_SECONDARY),
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 info_chip(ui, "IPv4", &adapter.ipv4);
-                info_chip(ui, "Interface type", &adapter.interface_type);
-                info_chip(ui, "Speed", &format!("{} Mbps", adapter.speed_mbps));
+                info_chip(ui, "Type", &adapter.interface_type);
                 info_chip(ui, "Profile", &adapter.profile);
+                if adapter.speed_mbps > 0 {
+                    info_chip(ui, "Link", &format!("{} Mbps", adapter.speed_mbps));
+                }
             });
         });
         ui.add_space(6.0);
@@ -113,11 +142,6 @@ fn lan_tab(ui: &mut Ui, state: &mut State) {
 
     ui.add_space(8.0);
     section_header(ui, "ACTIVE TCP CONNECTIONS");
-    let local_ip = state
-        .adapters
-        .first()
-        .map(|a| a.ipv4.clone())
-        .unwrap_or_else(|| "192.168.1.10".to_string());
     let active_net: Vec<&Client> = if state.lan_enabled && state.server_on {
         state
             .clients
@@ -127,29 +151,39 @@ fn lan_tab(ui: &mut Ui, state: &mut State) {
     } else {
         Vec::new()
     };
+    let os_tcp = if state.lan_enabled && state.server_on {
+        crate::backend::active_connections()
+    } else {
+        Vec::new()
+    };
     card(ui, |ui| {
+        let total = active_net.len().max(os_tcp.len());
         ui.label(
-            RichText::new(format!("Active Connections: {}", active_net.len()))
+            RichText::new(format!("Active Connections on port {port}: {total}"))
                 .size(13.0)
                 .strong()
                 .color(TEXT_PRIMARY),
         );
         ui.add_space(4.0);
-        if active_net.is_empty() {
-            hint_text(ui, "No active TCP connections.");
-        } else {
-            for (i, c) in active_net.iter().enumerate() {
-                let port = 49152 + ((i * 137 + 11) % 16000);
+        if !active_net.is_empty() {
+            for c in &active_net {
+                let remote = if !c.remote_addr.is_empty() {
+                    c.remote_addr.clone()
+                } else {
+                    format!("{}:{port}", c.ip)
+                };
+                let local = if !c.local_addr.is_empty() {
+                    c.local_addr.clone()
+                } else {
+                    format!("0.0.0.0:{port}")
+                };
                 ui.horizontal(|ui| {
-                    dot(ui, ACCENT_BRIGHT);
+                    pulse_dot(ui, ACCENT_BRIGHT, true);
                     ui.label(
-                        RichText::new(format!(
-                            "{}:{}  <==>  {}:{}",
-                            c.ip, port, local_ip, TCP_PORT
-                        ))
-                        .size(12.5)
-                        .monospace()
-                        .color(TEXT_PRIMARY),
+                        RichText::new(format!("{remote}  <==>  {local}"))
+                            .size(12.5)
+                            .monospace()
+                            .color(TEXT_PRIMARY),
                     );
                     ui.label(
                         RichText::new(format!("({})", c.description))
@@ -158,25 +192,56 @@ fn lan_tab(ui: &mut Ui, state: &mut State) {
                     );
                 });
             }
+        } else if !os_tcp.is_empty() {
+            for (remote, local) in &os_tcp {
+                ui.horizontal(|ui| {
+                    pulse_dot(ui, ACCENT_BRIGHT, true);
+                    ui.label(
+                        RichText::new(format!("{remote}  <==>  {local}"))
+                            .size(12.5)
+                            .monospace()
+                            .color(TEXT_PRIMARY),
+                    );
+                });
+            }
+        } else {
+            hint_text(ui, "No active TCP viewer streams on this port.");
         }
     });
 }
 
 fn android_tab(ui: &mut Ui, state: &mut State) {
-    section_header(ui, "USB CABLE DRIVER ANDROID");
+    section_header(ui, "ANDROID USB CHANNEL");
     card(ui, |ui| {
+        let server_ready =
+            state.server_on && !state.is_switching() && state.switch_progress.is_none();
         let mut on = state.usb_android_enabled;
         let trailing = if on { "ON" } else { "OFF" };
-        if toggle_row(ui, "Enable USB Cable Driver Android", &mut on, trailing) {
-            state.usb_android_enabled = on;
-            state.notice = Some(Notice::ok(if on {
-                "Android USB cable channel enabled."
-            } else {
-                "Android USB cable channel disabled."
-            }));
+        ui.add_enabled_ui(server_ready, |ui| {
+            if toggle_row(ui, "Enable Android USB tethering channel", &mut on, trailing) {
+                state.request_interface_toggle(SwitchKind::AndroidUsb);
+            }
+        });
+        if let Some(prog) = state
+            .switch_progress
+            .filter(|p| p.kind == SwitchKind::AndroidUsb)
+        {
+            ui.add_space(8.0);
+            shimmer_progress(
+                ui,
+                prog.fraction(),
+                &format!(
+                    "Applying {}... {:.1}s remaining, then refreshing listener.",
+                    prog.kind.label(),
+                    prog.remaining_secs()
+                ),
+            );
+        } else if !state.server_on {
+            ui.add_space(4.0);
+            hint_text(ui, "Switch sharing ON in Dashboard & Control to change USB settings.");
         }
         ui.add_space(6.0);
-        let device_count = if state.usb_android_enabled && state.server_on {
+        let device_count = if state.effective_usb_android_enabled() {
             state
                 .clients
                 .iter()
@@ -191,12 +256,8 @@ fn android_tab(ui: &mut Ui, state: &mut State) {
                     .size(12.0)
                     .color(TEXT_SECONDARY),
             );
-            if state.usb_android_enabled {
-                status_pill(
-                    ui,
-                    &format!("Connected ({})", device_count),
-                    ACCENT_BRIGHT,
-                );
+            if state.effective_usb_android_enabled() {
+                status_pill(ui, &format!("Ready ({})", device_count), ACCENT_BRIGHT);
             } else {
                 status_pill(ui, "Disabled", TEXT_MUTED);
             }
@@ -205,33 +266,33 @@ fn android_tab(ui: &mut Ui, state: &mut State) {
             ui.add_space(6.0);
             error_text(
                 ui,
-                "Android USB cable driver is switched OFF. Attached Android devices will not be served.",
+                "Android USB channel is switched OFF. Local simulation will ignore USB devices.",
             );
         }
         ui.add_space(8.0);
         soft_card(ui, |ui| {
             ui.label(
-                RichText::new("How to connect an Android device")
+                RichText::new("Android Setup Checklist")
                     .size(12.5)
                     .strong()
-                    .color(ACCENT),
+                    .color(ACCENT_BRIGHT),
             );
             hint_text(
                 ui,
-                "1. Connect the device with a USB data cable (charging-only cables will not work).",
+                "1. Connect the Android device over a USB data cable or shared Wi-Fi network.",
             );
             hint_text(
                 ui,
-                "2. Enable Developer options and USB debugging on the device.",
+                "2. Install DisplayViewer-1.0.0.apk and allow local network access.",
             );
             hint_text(
                 ui,
-                "3. Approve the computer fingerprint prompt and keep the device unlocked while connecting.",
+                "3. For USB cable forwarding, enable USB debugging and approve the host prompt.",
             );
         });
     });
 
-    let devices: Vec<Client> = if state.usb_android_enabled && state.server_on {
+    let devices: Vec<Client> = if state.effective_usb_android_enabled() {
         state
             .clients
             .iter()
@@ -242,7 +303,7 @@ fn android_tab(ui: &mut Ui, state: &mut State) {
         Vec::new()
     };
     ui.add_space(12.0);
-    section_header(ui, "CONNECTED ANDROID DEVICES");
+    section_header(ui, "CONNECTED ANDROID USB DEVICES");
     card(ui, |ui| {
         if devices.is_empty() {
             hint_text(ui, "No Android USB devices are connected.");
@@ -255,20 +316,37 @@ fn android_tab(ui: &mut Ui, state: &mut State) {
 }
 
 fn ios_tab(ui: &mut Ui, state: &mut State) {
-    section_header(ui, "USB CABLE DRIVER IOS");
+    section_header(ui, "IOS USB CHANNEL");
     card(ui, |ui| {
+        let server_ready =
+            state.server_on && !state.is_switching() && state.switch_progress.is_none();
         let mut on = state.usb_ios_enabled;
         let trailing = if on { "ON" } else { "OFF" };
-        if toggle_row(ui, "Enable USB Cable Driver iOS", &mut on, trailing) {
-            state.usb_ios_enabled = on;
-            state.notice = Some(Notice::ok(if on {
-                "iOS USB cable channel enabled."
-            } else {
-                "iOS USB cable channel disabled."
-            }));
+        ui.add_enabled_ui(server_ready, |ui| {
+            if toggle_row(ui, "Enable iOS USB cable channel", &mut on, trailing) {
+                state.request_interface_toggle(SwitchKind::IosUsb);
+            }
+        });
+        if let Some(prog) = state
+            .switch_progress
+            .filter(|p| p.kind == SwitchKind::IosUsb)
+        {
+            ui.add_space(8.0);
+            shimmer_progress(
+                ui,
+                prog.fraction(),
+                &format!(
+                    "Applying {}... {:.1}s remaining, then refreshing listener.",
+                    prog.kind.label(),
+                    prog.remaining_secs()
+                ),
+            );
+        } else if !state.server_on {
+            ui.add_space(4.0);
+            hint_text(ui, "Switch sharing ON in Dashboard & Control to change USB settings.");
         }
         ui.add_space(6.0);
-        let device_count = if state.usb_ios_enabled && state.server_on {
+        let device_count = if state.effective_usb_ios_enabled() {
             state
                 .clients
                 .iter()
@@ -283,12 +361,8 @@ fn ios_tab(ui: &mut Ui, state: &mut State) {
                     .size(12.0)
                     .color(TEXT_SECONDARY),
             );
-            if state.usb_ios_enabled {
-                status_pill(
-                    ui,
-                    &format!("Connected ({})", device_count),
-                    ACCENT_BRIGHT,
-                );
+            if state.effective_usb_ios_enabled() {
+                status_pill(ui, &format!("Ready ({})", device_count), ACCENT_BRIGHT);
             } else {
                 status_pill(ui, "Disabled", TEXT_MUTED);
             }
@@ -297,36 +371,30 @@ fn ios_tab(ui: &mut Ui, state: &mut State) {
             ui.add_space(6.0);
             error_text(
                 ui,
-                "iOS USB cable driver is switched OFF. Attached iOS devices will not be served.",
+                "iOS USB channel is switched OFF.",
             );
         }
         ui.add_space(8.0);
         soft_card(ui, |ui| {
             ui.label(
-                RichText::new("How to connect an iOS device")
+                RichText::new("iOS USB Requirements")
                     .size(12.5)
                     .strong()
-                    .color(ACCENT),
+                    .color(ACCENT_BRIGHT),
             );
-            hint_text(
-                ui,
-                "1. Install the Apple mobile device support component on this PC.",
-            );
-            hint_text(ui, "2. Connect the device with a USB data cable.");
-            hint_text(
-                ui,
-                "3. Tap Trust on the device when the computer prompt appears.",
-            );
+            hint_text(ui, "1. Ensure Apple Mobile Device Support is installed on Windows.");
+            hint_text(ui, "2. Connect the iPhone or iPad with a data-capable USB cable.");
+            hint_text(ui, "3. Confirm the Trust This Computer prompt on the device.");
             ui.add_space(4.0);
-            if action_button(ui, "Download iOS device support").clicked() {
+            if action_button(ui, "Check Apple Mobile Device Support").clicked() {
                 state.notice = Some(Notice::ok(
-                    "Download page opened in your browser (simulated in this build).",
+                    "Apple USB support check completed (simulated in local console build).",
                 ));
             }
         });
     });
 
-    let devices: Vec<Client> = if state.usb_ios_enabled && state.server_on {
+    let devices: Vec<Client> = if state.effective_usb_ios_enabled() {
         state
             .clients
             .iter()
@@ -337,7 +405,7 @@ fn ios_tab(ui: &mut Ui, state: &mut State) {
         Vec::new()
     };
     ui.add_space(12.0);
-    section_header(ui, "CONNECTED IOS DEVICES");
+    section_header(ui, "CONNECTED IOS USB DEVICES");
     card(ui, |ui| {
         if devices.is_empty() {
             hint_text(ui, "No iOS USB devices are connected.");
@@ -351,7 +419,7 @@ fn ios_tab(ui: &mut Ui, state: &mut State) {
 
 fn device_row(ui: &mut Ui, state: &mut State, c: &Client) {
     ui.horizontal(|ui| {
-        dot(ui, ACCENT_BRIGHT);
+        pulse_dot(ui, ACCENT_BRIGHT, true);
         ui.label(
             RichText::new(&c.description)
                 .size(13.0)
@@ -364,7 +432,7 @@ fn device_row(ui: &mut Ui, state: &mut State, c: &Client) {
                 .color(TEXT_SECONDARY),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if action_button(ui, "Open details").clicked() {
+            if action_button(ui, "Inspect").clicked() {
                 state.selected_client = Some(c.id.clone());
                 state.conn_tab = ConnTab::Root;
                 state.conn_filter = ConnFilter::Root;
@@ -376,10 +444,10 @@ fn device_row(ui: &mut Ui, state: &mut State, c: &Client) {
 }
 
 fn info_chip(ui: &mut Ui, label: &str, value: &str) {
-    egui::Frame::none()
+    egui::Frame::NONE
         .fill(BG_CARD)
-        .stroke(egui::Stroke::new(1.0, BORDER_SOFT))
-        .corner_radius(egui::CornerRadius::same(5))
+        .stroke(egui::Stroke::new(1.0_f32, BORDER_SOFT))
+        .corner_radius(egui::CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(8, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {

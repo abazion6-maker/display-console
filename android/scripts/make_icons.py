@@ -1,4 +1,4 @@
-"""Generate the Display Viewer launcher icon (own design: green rounded tile with a white eye).
+"""Generate the Display Viewer launcher icon (HKM cobalt blue rounded tile with white eye mark).
 
 Run from app/android:  python scripts/make_icons.py
 Requires Pillow. Draws at 4x and downsamples for clean edges.
@@ -24,9 +24,9 @@ def render(size: int) -> Image.Image:
     s = size * 4
     img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     px = img.load()
-    # Diagonal green gradient inside a rounded square.
-    top = (1, 120, 40)
-    bottom = (1, 74, 26)
+    # Diagonal HKM Cobalt Blue gradient inside a rounded square.
+    top = (37, 99, 235)      # #2563EB
+    bottom = (15, 39, 82)    # #0F2752
     for y in range(s):
         t = y / max(1, s - 1)
         c = lerp(top, bottom, t)
@@ -38,24 +38,25 @@ def render(size: int) -> Image.Image:
     img.putalpha(mask)
 
     d = ImageDraw.Draw(img)
-    # Inner highlight border.
+    # Inner electric sky-blue highlight border.
     d.rounded_rectangle(
         [int(s * 0.02), int(s * 0.02), s - int(s * 0.02), s - int(s * 0.02)],
         radius=int(s * 0.21),
-        outline=(108, 191, 130, 220),
-        width=max(2, int(s * 0.018)),
+        outline=(56, 189, 248, 225),
+        width=max(2, int(s * 0.02)),
     )
-    # Eye outline (almond) + pupil.
+    # Eye outline + glowing sky pupil.
     cx, cy = s * 0.5, s * 0.5
     rx, ry = s * 0.30, s * 0.18
     lw = max(2, int(s * 0.045))
     white = (255, 255, 255, 255)
-    # Top and bottom arcs.
+    sky = (56, 189, 248, 255)
     d.arc([cx - rx, cy - ry, cx + rx, cy + ry], start=200, end=340, fill=white, width=lw)
     d.arc([cx - rx, cy - ry, cx + rx, cy + ry], start=20, end=160, fill=white, width=lw)
-    # Pupil.
-    pr = s * 0.075
-    d.ellipse([cx - pr, cy - pr, cx + pr, cy + pr], fill=white)
+    pr = s * 0.08
+    d.ellipse([cx - pr, cy - pr, cx + pr, cy + pr], fill=sky)
+    ir = s * 0.036
+    d.ellipse([cx - ir, cy - ir, cx + ir, cy + ir], fill=white)
     return img.resize((size, size), Image.LANCZOS)
 
 
@@ -64,7 +65,6 @@ def main():
         out_dir = ROOT / "app" / "src" / "main" / "res" / f"mipmap-{density}"
         out_dir.mkdir(parents=True, exist_ok=True)
         render(size).save(out_dir / "ic_launcher.png")
-    # A large copy for the README preview.
     assets = ROOT / "docs"
     assets.mkdir(parents=True, exist_ok=True)
     render(512).save(assets / "icon.png")

@@ -4,7 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Minimal JSON helper for the flat JSON objects used by the Display Console
+ * Minimal JSON helper for the flat JSON objects used by the HKM DISPLAY CONSOLE
  * protocol. Pure Java (no Android or org.json dependency) so it can be tested
  * on a desktop JVM.
  */
@@ -189,6 +189,17 @@ public final class Json {
         if (v instanceof Number) return ((Number) v).longValue();
         if (v instanceof String) {
             try { return (long) Double.parseDouble((String) v); }
+            catch (NumberFormatException ignored) { return def; }
+        }
+        return def;
+    }
+
+    public static double dbl(Map<String, Object> m, String key, double def) {
+        if (m == null) return def;
+        Object v = m.get(key);
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof String) {
+            try { return Double.parseDouble((String) v); }
             catch (NumberFormatException ignored) { return def; }
         }
         return def;

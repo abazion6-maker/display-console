@@ -4,32 +4,32 @@ use crate::widgets::*;
 use egui::{RichText, Ui};
 
 pub fn ui(ui: &mut Ui, state: &mut State) {
-    page_title(ui, "Troubleshoot", "Check what may stop devices from connecting");
-    ui.add_space(6.0);
+    page_title(
+        ui,
+        "Health Check",
+        "Inspect server state, VPN conflicts, flagged drivers and binary readiness",
+    );
 
-    section_header(ui, "CONNECTION TROUBLESHOOTING");
+    section_header(ui, "DIAGNOSTIC SUITE");
     card(ui, |ui| {
         ui.label(
             RichText::new(
-                "Runs a quick set of checks on the server, detached devices, incompatible software, VPN, security software and required files.",
+                "Runs an ordered check across sharing state, display drivers, offline devices, incompatible apps, active VPN adapters, firewall and components.",
             )
             .size(12.5)
             .color(TEXT_SECONDARY),
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if accent_button(ui, "Run Troubleshoot").clicked() {
+            if accent_button(ui, "Run Health Check").clicked() {
                 state.run_troubleshoot();
             }
-            if state.troubleshoot_results.is_some() && action_button(ui, "Clear Results").clicked() {
+            if state.troubleshoot_results.is_some()
+                && action_button(ui, "Clear Results").clicked()
+            {
                 state.troubleshoot_results = None;
             }
         });
-        ui.add_space(4.0);
-        hint_text(
-            ui,
-            "Checks run in order: server status, driver errors, detached clients, incompatible software, active VPN, firewall/antivirus and missing binaries.",
-        );
     });
 
     ui.add_space(10.0);
@@ -38,7 +38,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
         None => {
             soft_card(ui, |ui| {
                 ui.label(
-                    RichText::new("No results yet. Click Run Troubleshoot to start the checks.")
+                    RichText::new("No health report generated yet. Click Run Health Check above.")
                         .size(12.5)
                         .color(TEXT_SECONDARY),
                 );
@@ -49,7 +49,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             let issues = list.len().saturating_sub(passed);
             section_header(
                 ui,
-                &format!("RESULTS  ·  {} passed, {} need attention", passed, issues),
+                &format!("REPORT  ·  {} passed, {} attention", passed, issues),
             );
             for (i, r) in list.iter().enumerate() {
                 card(ui, |ui| {

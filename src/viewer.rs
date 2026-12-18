@@ -1,18 +1,22 @@
-//! The Viewer app: discovery, connection, stream rendering and screenshot mode.
+//! Display Viewer: async discovery, manual :port support, off-thread JPEG decoding,
+//! interactive stream overlay and HKM Blue UI.
 
 use crate::backend;
 use crate::protocol::Message;
 use eframe::egui;
-use egui::{Align2, Color32, CornerRadius, Frame, Margin, RichText, Sense, Stroke};
+use egui::{Align2, Color32, CornerRadius, Frame, Id, Margin, RichText, Sense, Stroke};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 struct DiscoveredServer {
     addr: IpAddr,
+    port: u16,
     name: String,
     host: String,
     version: String,
@@ -29,12 +33,34 @@ enum ConnState {
     Disconnected,
 }
 
+struct DecodedFrame {
+    image: egui::ColorImage,
+    w: u32,
+    h: u32,
+    jpeg_len: usize,
+    latency_ms: f32,
+}
+
+struct StreamFrame {
+    jpeg: Vec<u8>,
+    rtt_ms: f32,
+    arrived_at: Instant,
+}
+
+enum StreamEvent {
+    Decoded(DecodedFrame),
+    Stage(ConnState, String, u32),
+    Failed(String),
+    Finished(String),
+}
+
 pub struct ViewerApp {
     ctx: Option<egui::Context>,
     shot: Option<ShotState>,
     // discovery
     servers: Vec<DiscoveredServer>,
     scanning: bool,
+    scan_rx: Option<Receiver<Vec<DiscoveredServer>>>,
     last_scan: Instant,
     // connection
     selected: Option<DiscoveredServer>,
@@ -44,18 +70,16 @@ pub struct ViewerApp {
     status: String,
     // stream
     rx: Option<Receiver<StreamEvent>>,
-    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    stop: Option<Arc<AtomicBool>>,
     texture: Option<egui::TextureHandle>,
     frame_w: u32,
     frame_h: u32,
     fps: u32,
     frames_received: u64,
     bytes_received: u64,
-    connected_since: Option<Instant>,
     last_frame_at: Option<Instant>,
     latency_ms: f32,
-    server_name: String,
-    server_version: String,
+    show_overlay: bool,
 }
 
 struct ShotState {
@@ -63,20 +87,6 @@ struct ShotState {
     frames: u32,
     requested: bool,
     written: bool,
-}
-
-struct StreamFrame {
-    seq: u64,
-    jpeg: Vec<u8>,
-    at: Instant,
-}
-
-/// Messages from the background connection thread back to the viewer UI.
-enum StreamEvent {
-    Frame(StreamFrame),
-    Stage(ConnState, String),
-    Failed(String),
-    Finished,
 }
 
 impl ViewerApp {
@@ -97,12 +107,13 @@ impl ViewerApp {
             }),
             servers: Vec::new(),
             scanning: false,
+            scan_rx: None,
             last_scan: Instant::now() - Duration::from_secs(30),
             selected: None,
             manual_addr: "127.0.0.1".to_string(),
             password: String::new(),
             state: ConnState::Idle,
-            status: "Ready. Scan for consoles to find your PC.".to_string(),
+            status: "Ready. Scan for HKM DISPLAY CONSOLE hosts on your LAN.".to_string(),
             rx: None,
             stop: None,
             texture: None,
@@ -111,11 +122,9 @@ impl ViewerApp {
             fps: 30,
             frames_received: 0,
             bytes_received: 0,
-            connected_since: None,
             last_frame_at: None,
             latency_ms: 0.0,
-            server_name: String::new(),
-            server_version: String::new(),
+            show_overlay: true,
         };
         if let Some(addr) = auto_connect {
             app.manual_addr = addr;
@@ -133,20 +142,48 @@ impl ViewerApp {
     }
 
     fn start_scan(&mut self) {
-        self.servers.clear();
+        if self.scanning {
+            return;
+        }
         self.scanning = true;
         self.last_scan = Instant::now();
-        self.status = "Scanning the local network for Display Consoles...".to_string();
+        if !matches!(
+            self.state,
+            ConnState::Connecting | ConnState::WaitingChallenge | ConnState::WaitingAuth | ConnState::Streaming
+        ) {
+            self.status = "Scanning the local network for HKM DISPLAY CONSOLE...".to_string();
+        }
+        let (tx, rx) = channel::<Vec<DiscoveredServer>>();
+        self.scan_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("viewer-discover".into())
+            .spawn(move || {
+                let found = discover();
+                let _ = tx.send(found);
+            })
+            .ok();
     }
 
-    fn scan_now(&mut self) {
-        let servers = discover();
-        self.servers = servers;
-        self.scanning = false;
-        if self.servers.is_empty() {
-            self.status = "No consoles found. Make sure the Console is running with the server ON.".to_string();
-        } else {
-            self.status = format!("Found {} console(s).", self.servers.len());
+    fn poll_scan(&mut self) {
+        let Some(rx) = &self.scan_rx else {
+            return;
+        };
+        if let Ok(found) = rx.try_recv() {
+            self.servers = found;
+            self.scanning = false;
+            self.scan_rx = None;
+            if !matches!(
+                self.state,
+                ConnState::Connecting | ConnState::WaitingChallenge | ConnState::WaitingAuth | ConnState::Streaming
+            ) {
+                if self.servers.is_empty() {
+                    self.status =
+                        "No consoles found. Ensure HKM DISPLAY CONSOLE is running with Sharing ON."
+                            .to_string();
+                } else {
+                    self.status = format!("Found {} console(s).", self.servers.len());
+                }
+            }
         }
     }
 
@@ -155,21 +192,35 @@ impl ViewerApp {
         let text = self.manual_addr.trim().to_string();
         if text.is_empty() {
             self.state = ConnState::Failed;
-            self.status = "Type the Console's address (for example 192.168.1.20 or its PC name) first.".to_string();
+            self.status =
+                "Enter the Console address (for example 192.168.1.20 or 192.168.1.20:28252)."
+                    .to_string();
             return;
         }
         let cleaned = text
             .trim_start_matches("http://")
-            .trim_start_matches("https://");
-        let host_part = cleaned
+            .trim_start_matches("https://")
             .split('/')
             .next()
-            .unwrap_or(cleaned)
-            .split(':')
-            .next()
-            .unwrap_or(cleaned)
+            .unwrap_or(&text)
             .trim();
-        let port = crate::protocol::tcp_port();
+
+        let mut port = crate::protocol::tcp_port();
+        let host_part = if let Some((h, p)) = cleaned.rsplit_once(':') {
+            if let Ok(parsed_port) = p.trim().parse::<u16>() {
+                if parsed_port > 0 {
+                    port = parsed_port;
+                    h.trim()
+                } else {
+                    cleaned
+                }
+            } else {
+                cleaned
+            }
+        } else {
+            cleaned
+        };
+
         let ip: Option<IpAddr> = host_part.parse::<IpAddr>().ok().or_else(|| {
             (host_part, port)
                 .to_socket_addrs()
@@ -191,51 +242,62 @@ impl ViewerApp {
         let Some(addr) = ip else {
             self.state = ConnState::Failed;
             self.status = format!(
-                "Could not find \"{}\". Check the address shown on the Console's Connect a Viewer page.",
+                "Could not resolve \"{}\". Check the address shown on HKM DISPLAY CONSOLE -> Connect Viewer.",
                 text
             );
             return;
         };
         let server = DiscoveredServer {
             addr,
-            name: format!("Console at {addr}"),
+            port,
+            name: format!("HKM Console at {addr}:{port}"),
             host: text.clone(),
             version: "-".to_string(),
         };
-        self.servers.retain(|s| s.addr != addr);
+        self.servers
+            .retain(|s| !(s.addr == addr && s.port == port));
         self.servers.push(server.clone());
         self.selected = Some(server);
         self.state = ConnState::Idle;
-        self.status = format!(
-            "Using {addr}:{port}. Click Connect to link to {text}."
-        );
+        self.status = format!("Using {addr}:{port}. Click Connect to link to {text}.");
     }
 
     fn connect(&mut self) {
+        if let Some(prev_stop) = &self.stop {
+            prev_stop.store(true, Ordering::Relaxed);
+        }
         let Some(server) = self.selected.clone() else {
-            self.status = "Select a console first, or type its address in Console address and click Use address.".to_string();
+            self.status =
+                "Select a console above, or enter its address and click Use address.".to_string();
             return;
         };
         self.state = ConnState::Connecting;
-        self.status = format!("Connecting to {} ({})...", server.name, server.addr);
+        self.status = format!(
+            "Connecting to {} ({}:{})...",
+            server.name, server.addr, server.port
+        );
         self.frames_received = 0;
         self.bytes_received = 0;
         self.latency_ms = 0.0;
-        self.connected_since = Some(Instant::now());
+        self.last_frame_at = None;
         self.texture = None;
+        self.show_overlay = true;
+
         let password = self.password.clone();
         let (tx, rx) = channel::<StreamEvent>();
         self.rx = Some(rx);
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         self.stop = Some(stop.clone());
         let addr = server.addr;
+        let port = server.port;
+
         std::thread::Builder::new()
             .name("viewer-stream".into())
             .spawn(move || {
                 let tx_done = tx.clone();
-                match run_stream(addr, &password, tx, stop) {
-                    Ok(()) => {
-                        let _ = tx_done.send(StreamEvent::Finished);
+                match run_stream(addr, port, &password, tx, stop) {
+                    Ok(reason) => {
+                        let _ = tx_done.send(StreamEvent::Finished(reason));
                     }
                     Err(e) => {
                         let _ = tx_done.send(StreamEvent::Failed(e));
@@ -247,9 +309,11 @@ impl ViewerApp {
 
     fn disconnect(&mut self) {
         if let Some(stop) = &self.stop {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            stop.store(true, Ordering::Relaxed);
         }
         self.rx = None;
+        self.stop = None;
+        self.texture = None;
         self.state = ConnState::Disconnected;
         self.status = "Disconnected.".to_string();
     }
@@ -263,41 +327,35 @@ impl ViewerApp {
         }
         for event in events {
             match event {
-                StreamEvent::Frame(frame) => {
+                StreamEvent::Decoded(frame) => {
                     self.frames_received += 1;
-                    self.bytes_received += frame.jpeg.len() as u64;
-                    if let Ok(img) = image::load_from_memory(&frame.jpeg) {
-                        let (w, h) = (img.width(), img.height());
-                        let rgba = img.to_rgba8();
-                        let pixel_data: Vec<u8> = rgba
-                            .pixels()
-                            .flat_map(|p| [p[0], p[1], p[2], p[3]])
-                            .collect();
-                        let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                            [w as usize, h as usize],
-                            &pixel_data,
+                    self.bytes_received += frame.jpeg_len as u64;
+                    if let Some(tex) = &mut self.texture {
+                        tex.set(frame.image, egui::TextureOptions::LINEAR);
+                    } else if let Some(ctx) = self.ctx.as_ref() {
+                        let tex = ctx.load_texture(
+                            "viewer-frame",
+                            frame.image,
+                            egui::TextureOptions::LINEAR,
                         );
-                        if let Some(tex) = &mut self.texture {
-                            tex.set(color_image, egui::TextureOptions::LINEAR);
-                        } else if let Some(ctx) = self.ctx.as_ref() {
-                            let tex = ctx.load_texture(
-                                "viewer-frame",
-                                color_image,
-                                egui::TextureOptions::LINEAR,
-                            );
-                            self.texture = Some(tex);
-                        }
-                        self.frame_w = w;
-                        self.frame_h = h;
+                        self.texture = Some(tex);
                     }
-                    self.last_frame_at = Some(Instant::now());
-                    if let Some(start) = self.connected_since {
-                        self.latency_ms = frame.at.duration_since(start).as_millis() as f32;
+                    self.frame_w = frame.w;
+                    self.frame_h = frame.h;
+                    let now = Instant::now();
+                    if frame.latency_ms > 0.0 {
+                        self.latency_ms = frame.latency_ms;
+                    } else if let Some(prev) = self.last_frame_at {
+                        self.latency_ms = now.duration_since(prev).as_secs_f32() * 1000.0;
                     }
+                    self.last_frame_at = Some(now);
                     self.state = ConnState::Streaming;
-                    self.status = format!("Connected · receiving frames at {} fps", self.fps);
+                    self.status = format!("Streaming · up to {} fps", self.fps);
                 }
-                StreamEvent::Stage(stage, msg) => {
+                StreamEvent::Stage(stage, msg, fps) => {
+                    if fps > 0 {
+                        self.fps = fps;
+                    }
                     if self.state != ConnState::Streaming {
                         self.state = stage;
                     }
@@ -308,14 +366,16 @@ impl ViewerApp {
                     self.status = format!("Connection failed: {msg}");
                     self.rx = None;
                     self.stop = None;
+                    self.texture = None;
                 }
-                StreamEvent::Finished => {
+                StreamEvent::Finished(reason) => {
                     if self.state != ConnState::Failed {
                         self.state = ConnState::Disconnected;
-                        self.status = "Disconnected by the console.".to_string();
+                        self.status = reason;
                     }
                     self.rx = None;
                     self.stop = None;
+                    self.texture = None;
                 }
             }
         }
@@ -330,7 +390,7 @@ impl ViewerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
             shot.requested = true;
         }
-        let mut captured: Option<std::sync::Arc<egui::ColorImage>> = None;
+        let mut captured: Option<Arc<egui::ColorImage>> = None;
         ctx.input(|i| {
             for ev in &i.events {
                 if let egui::Event::Screenshot { image, .. } = ev {
@@ -368,60 +428,75 @@ impl ViewerApp {
 
     fn draw(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("viewer_header")
-            .exact_height(54.0)
+            .exact_height(58.0)
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(crate::theme::HEADER_BG)
-                    .inner_margin(Margin::symmetric(14, 8)),
+                    .inner_margin(Margin::symmetric(16, 8))
+                    .stroke(Stroke::new(1.0_f32, crate::theme::BORDER)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::hover());
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(7), Color32::from_rgb(1, 82, 28));
+                    p.rect_filled(
+                        rect,
+                        CornerRadius::same(9),
+                        crate::theme::HEADER_BG_DARK,
+                    );
                     p.rect_stroke(
                         rect,
-                        CornerRadius::same(7),
-                        Stroke::new(1.0, crate::theme::ACCENT_BRIGHT),
+                        CornerRadius::same(9),
+                        Stroke::new(1.2_f32, crate::theme::ACCENT_BRIGHT),
                         egui::StrokeKind::Inside,
                     );
-                    // eye / screen glyph
                     let c = rect.center();
-                    p.circle_stroke(c, 7.0, Stroke::new(1.6, Color32::WHITE));
-                    p.circle_filled(c, 2.0, Color32::WHITE);
+                    p.circle_stroke(c, 8.0, Stroke::new(1.6_f32, Color32::WHITE));
+                    p.circle_filled(c, 2.5, crate::theme::ACCENT_BRIGHT);
+
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         ui.label(
                             RichText::new("Display Viewer")
                                 .size(18.0)
                                 .strong()
-                                .color(crate::theme::TEXT_TITLE),
+                                .color(Color32::WHITE),
                         );
                         ui.label(
-                            RichText::new("Connects to a Display Console on your network")
+                            RichText::new("Companion screen for HKM DISPLAY CONSOLE")
                                 .size(11.0)
-                                .color(Color32::from_rgb(196, 230, 204)),
+                                .color(crate::theme::TEXT_TITLE),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (color, text) = match self.state {
-                            ConnState::Streaming => (crate::theme::ACCENT_BRIGHT, "Streaming".to_string()),
-                            ConnState::Connecting | ConnState::WaitingChallenge | ConnState::WaitingAuth => {
-                                (crate::theme::WARN, "Connecting...".to_string())
-                            }
-                            ConnState::Failed => (crate::theme::ERROR, "Connection failed".to_string()),
-                            _ => (crate::theme::TEXT_MUTED, "Idle".to_string()),
+                        let streaming = self.state == ConnState::Streaming;
+                        let busy = matches!(
+                            self.state,
+                            ConnState::Connecting | ConnState::WaitingChallenge | ConnState::WaitingAuth
+                        );
+                        let (color, text) = if streaming {
+                            (crate::theme::ACCENT_BRIGHT, "Streaming")
+                        } else if busy {
+                            (crate::theme::WARN, "Connecting...")
+                        } else if self.state == ConnState::Failed {
+                            (crate::theme::ERROR, "Connection failed")
+                        } else {
+                            (crate::theme::TEXT_MUTED, "Idle")
                         };
-                        Frame::none()
-                            .fill(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 36))
-                            .stroke(Stroke::new(1.0, color))
-                            .corner_radius(CornerRadius::same(11))
+                        Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 32))
+                            .stroke(Stroke::new(1.0_f32, color))
+                            .corner_radius(CornerRadius::same(14))
                             .inner_margin(Margin::symmetric(10, 5))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    let (r, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), Sense::hover());
-                                    ui.painter().circle_filled(r.center(), 3.5, color);
-                                    ui.label(RichText::new(text).size(12.0).strong().color(Color32::WHITE));
+                                    crate::widgets::pulse_dot(ui, color, streaming || busy);
+                                    ui.label(
+                                        RichText::new(text)
+                                            .size(12.0)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    );
                                 });
                             });
                     });
@@ -429,12 +504,12 @@ impl ViewerApp {
             });
 
         egui::TopBottomPanel::bottom("viewer_footer")
-            .exact_height(28.0)
+            .exact_height(30.0)
             .frame(
-                Frame::none()
-                    .fill(crate::theme::BG_CARD_SOFT)
-                    .inner_margin(Margin::symmetric(12, 5))
-                    .stroke(Stroke::new(1.0, crate::theme::BORDER_SOFT)),
+                Frame::NONE
+                    .fill(crate::theme::BG_SIDEBAR)
+                    .inner_margin(Margin::symmetric(14, 5))
+                    .stroke(Stroke::new(1.0_f32, crate::theme::BORDER_SOFT)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -446,12 +521,13 @@ impl ViewerApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!(
-                                "{} frames · {} MB · {} ms",
+                                "{} frames · {:.1} MB · {:.0} ms",
                                 self.frames_received,
-                                self.bytes_received / 1_048_576,
-                                self.latency_ms.round()
+                                self.bytes_received as f64 / 1_048_576.0,
+                                self.latency_ms
                             ))
                             .size(11.0)
+                            .monospace()
                             .color(crate::theme::TEXT_MUTED),
                         );
                     });
@@ -460,13 +536,12 @@ impl ViewerApp {
 
         egui::CentralPanel::default()
             .frame(
-                Frame::none()
+                Frame::NONE
                     .fill(crate::theme::BG_MAIN)
                     .inner_margin(Margin::symmetric(16, 12)),
             )
             .show(ctx, |ui| {
                 if let Some(tex) = &self.texture {
-                    // Streaming view
                     let avail = ui.available_size();
                     let aspect = self.frame_w as f32 / self.frame_h.max(1) as f32;
                     let mut w = avail.x;
@@ -475,15 +550,68 @@ impl ViewerApp {
                         h = avail.y;
                         w = h * aspect;
                     }
-                    ui.centered_and_justified(|ui| {
+                    let resp = ui.centered_and_justified(|ui| {
                         ui.add(
                             egui::Image::from_texture(egui::load::SizedTexture::new(
                                 tex.id(),
                                 egui::vec2(w, h),
                             ))
-                            .corner_radius(6),
-                        );
+                            .corner_radius(8)
+                            .sense(Sense::click()),
+                        )
                     });
+                    if resp.inner.clicked() {
+                        self.show_overlay = !self.show_overlay;
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.disconnect();
+                    }
+                    if self.show_overlay {
+                        let mut disconnect_now = false;
+                        egui::Area::new(Id::new("stream_overlay"))
+                            .order(egui::Order::Foreground)
+                            .anchor(Align2::CENTER_BOTTOM, [0.0, -40.0])
+                            .show(ctx, |ui| {
+                                Frame::NONE
+                                    .fill(Color32::from_rgba_unmultiplied(7, 13, 24, 224))
+                                    .stroke(Stroke::new(1.0_f32, crate::theme::BORDER))
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(14, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            crate::widgets::signal_bars(
+                                                ui,
+                                                true,
+                                                crate::theme::ACCENT_BRIGHT,
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}x{} · {} frames · {:.1} MB · {:.0} ms",
+                                                    self.frame_w,
+                                                    self.frame_h,
+                                                    self.frames_received,
+                                                    self.bytes_received as f64 / 1_048_576.0,
+                                                    self.latency_ms
+                                                ))
+                                                .size(11.5)
+                                                .color(crate::theme::TEXT_PRIMARY),
+                                            );
+                                            ui.add_space(8.0);
+                                            if crate::widgets::danger_button(ui, "Disconnect").clicked() {
+                                                disconnect_now = true;
+                                            }
+                                            ui.label(
+                                                RichText::new("Click screen to toggle bar")
+                                                    .size(10.5)
+                                                    .color(crate::theme::TEXT_MUTED),
+                                            );
+                                        });
+                                    });
+                            });
+                        if disconnect_now {
+                            self.disconnect();
+                        }
+                    }
                 } else {
                     self.draw_connect_panel(ui);
                 }
@@ -497,12 +625,12 @@ impl ViewerApp {
         let (bcolor, bfill, btext) = match state_now {
             ConnState::Failed => (
                 crate::theme::ERROR,
-                Color32::from_rgb(48, 20, 18),
+                Color32::from_rgb(48, 20, 24),
                 crate::theme::ERROR,
             ),
             ConnState::Connecting | ConnState::WaitingChallenge | ConnState::WaitingAuth => (
                 crate::theme::WARN,
-                Color32::from_rgb(46, 36, 14),
+                Color32::from_rgb(42, 34, 16),
                 crate::theme::TEXT_PRIMARY,
             ),
             ConnState::Streaming => (
@@ -519,11 +647,11 @@ impl ViewerApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                Frame::none()
+                Frame::NONE
                     .fill(bfill)
-                    .stroke(Stroke::new(1.0, bcolor))
-                    .corner_radius(CornerRadius::same(7))
-                    .inner_margin(Margin::symmetric(10, 7))
+                    .stroke(Stroke::new(1.0_f32, bcolor))
+                    .corner_radius(CornerRadius::same(9))
+                    .inner_margin(Margin::symmetric(12, 9))
                     .show(ui, |ui| {
                         ui.set_min_width((ui.available_width() - 1.0).max(0.0));
                         ui.horizontal(|ui| {
@@ -537,23 +665,27 @@ impl ViewerApp {
                             }
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&status_text).size(12.0).color(btext),
+                                    RichText::new(&status_text).size(12.5).color(btext),
                                 )
                                 .wrap(),
                             );
                         });
                     });
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
                     if crate::widgets::action_button(ui, "Scan for consoles").clicked() {
                         action = Some("scan");
                     }
                     if self.scanning {
                         ui.spinner();
-                        ui.label(RichText::new("Scanning...").size(12.0).color(crate::theme::TEXT_MUTED));
+                        ui.label(
+                            RichText::new("Scanning LAN...")
+                                .size(12.0)
+                                .color(crate::theme::ACCENT_BRIGHT),
+                        );
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Console address:")
@@ -562,40 +694,43 @@ impl ViewerApp {
                     );
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.manual_addr)
-                            .desired_width(150.0)
-                            .hint_text("192.168.1.20 or PC name"),
+                            .desired_width(180.0)
+                            .hint_text("192.168.1.20 or 192.168.1.20:28252"),
                     );
                     if crate::widgets::action_button(ui, "Use address").clicked()
-                        || (resp.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {
                         action = Some("manual");
                     }
                 });
                 ui.label(
                     RichText::new(
-                        "Use the address shown on the Console's \"Connect a Viewer\" page if this PC isn't listed.",
+                        "Enter the IPv4 address (with optional :port) shown on HKM DISPLAY CONSOLE -> Connect Viewer.",
                     )
                     .size(10.5)
                     .color(crate::theme::TEXT_MUTED),
                 );
-                ui.add_space(8.0);
+                ui.add_space(10.0);
 
-                // Console list
                 if !self.servers.is_empty() {
-                    ui.label(
-                        RichText::new("CONSOLES FOUND")
-                            .size(13.0)
-                            .strong()
-                            .color(crate::theme::ACCENT),
-                    );
-                    ui.add_space(4.0);
-                    for (i, s) in self.servers.iter().cloned().collect::<Vec<_>>().iter().enumerate() {
-                        let is_sel = self.selected.as_ref().map(|sel| sel.addr == s.addr).unwrap_or(false);
+                    crate::widgets::section_header(ui, "CONSOLES FOUND");
+                    for s in self.servers.clone() {
+                        let is_sel = self
+                            .selected
+                            .as_ref()
+                            .map(|sel| sel.addr == s.addr && sel.port == s.port)
+                            .unwrap_or(false);
                         crate::widgets::soft_card(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                                ui.painter().circle_filled(r.center(), 4.5, if is_sel { crate::theme::ACCENT_BRIGHT } else { crate::theme::TEXT_MUTED });
+                                crate::widgets::pulse_dot(
+                                    ui,
+                                    if is_sel {
+                                        crate::theme::ACCENT_BRIGHT
+                                    } else {
+                                        crate::theme::TEXT_MUTED
+                                    },
+                                    is_sel,
+                                );
                                 ui.label(
                                     RichText::new(format!("{}  (v{})", s.name, s.version))
                                         .size(14.0)
@@ -603,15 +738,18 @@ impl ViewerApp {
                                         .color(crate::theme::TEXT_TITLE),
                                 );
                                 ui.label(
-                                    RichText::new(format!("{} · {}", s.host, s.addr))
+                                    RichText::new(format!("{} · {}:{}", s.host, s.addr, s.port))
                                         .size(11.5)
                                         .color(crate::theme::TEXT_SECONDARY),
                                 );
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if crate::widgets::action_button(ui, "Select").clicked() {
-                                        self.selected = Some(s.clone());
-                                    }
-                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if crate::widgets::action_button(ui, "Select").clicked() {
+                                            self.selected = Some(s.clone());
+                                        }
+                                    },
+                                );
                             });
                         });
                         ui.add_space(6.0);
@@ -625,23 +763,17 @@ impl ViewerApp {
                 }
 
                 ui.add_space(12.0);
-                ui.label(
-                    RichText::new("CONNECT")
-                        .size(13.0)
-                        .strong()
-                        .color(crate::theme::ACCENT),
-                );
-                ui.add_space(4.0);
+                crate::widgets::section_header(ui, "CONNECT");
                 crate::widgets::card(ui, |ui| {
                     if let Some(sel) = &self.selected {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("Console:")
+                                RichText::new("Target:")
                                     .size(12.5)
                                     .color(crate::theme::TEXT_SECONDARY),
                             );
                             ui.label(
-                                RichText::new(format!("{} ({})", sel.name, sel.addr))
+                                RichText::new(format!("{} ({}:{})", sel.name, sel.addr, sel.port))
                                     .size(13.0)
                                     .color(crate::theme::TEXT_PRIMARY),
                             );
@@ -657,7 +789,7 @@ impl ViewerApp {
                     }
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Encryption password (blank if OFF):")
+                            RichText::new("Access code (blank if OFF):")
                                 .size(12.5)
                                 .color(crate::theme::TEXT_SECONDARY),
                         );
@@ -668,7 +800,7 @@ impl ViewerApp {
                                 .char_limit(8),
                         );
                         ui.label(
-                            RichText::new("8 hex chars from the Console")
+                            RichText::new("8 hex chars from HKM DISPLAY CONSOLE")
                                 .size(10.5)
                                 .color(crate::theme::TEXT_MUTED),
                         );
@@ -683,30 +815,10 @@ impl ViewerApp {
                         }
                     });
                 });
-
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(
-                        "How it works: 1) Make sure the Console's server is ON. 2) Scan and pick this PC, \
-                         or type its address above. 3) Enter the password only if password protection is ON \
-                         in the Console, then click Connect.",
-                    )
-                    .size(11.0)
-                    .color(crate::theme::TEXT_MUTED),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Tip: on this same PC the address is 127.0.0.1. Another device needs the Console's \
-                         network address, shown on its Connect a Viewer page.",
-                    )
-                    .size(11.0)
-                    .color(crate::theme::TEXT_MUTED),
-                );
             });
 
         match action {
-            Some("scan") => self.scan_now(),
+            Some("scan") => self.start_scan(),
             Some("manual") => self.select_manual(),
             Some("connect") => self.connect(),
             Some("disconnect") => self.disconnect(),
@@ -717,10 +829,12 @@ impl ViewerApp {
 
 impl eframe::App for ViewerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Auto-rescan periodically so the list stays fresh.
-        if !self.scanning && self.servers.is_empty() && self.last_scan.elapsed() > Duration::from_secs(6) {
+        self.poll_scan();
+        if !self.scanning
+            && self.servers.is_empty()
+            && self.last_scan.elapsed() > Duration::from_secs(6)
+        {
             self.start_scan();
-            self.scan_now();
         }
         self.poll_stream();
         self.handle_screenshot(ctx);
@@ -728,57 +842,67 @@ impl eframe::App for ViewerApp {
 
         if self.shot.is_some() {
             ctx.request_repaint();
-        } else if matches!(self.state, ConnState::Streaming) {
+        } else if matches!(self.state, ConnState::Streaming) || self.scanning {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Relaxed);
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Discovery + streaming client
+// Async discovery + off-thread decode streaming client
 // ---------------------------------------------------------------------------
 
-/// Discover consoles by listening for the console's UDP announcements.
 fn discover() -> Vec<DiscoveredServer> {
     let mut out: Vec<DiscoveredServer> = Vec::new();
-    // First: listen briefly for broadcast announcements (best-effort).
-    if let Ok(sock) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), crate::protocol::DISCOVERY_PORT)) {
-        sock.set_read_timeout(Some(Duration::from_millis(600))).ok();
+    if let Ok(sock) = UdpSocket::bind(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        crate::protocol::DISCOVERY_PORT,
+    )) {
+        sock.set_read_timeout(Some(Duration::from_millis(450))).ok();
         let start = Instant::now();
-        while start.elapsed() < Duration::from_millis(800) {
+        while start.elapsed() < Duration::from_millis(900) {
             let mut buf = [0u8; 512];
             match sock.recv_from(&mut buf) {
                 Ok((n, _)) => {
                     let text = String::from_utf8_lossy(&buf[..n]);
                     if text.starts_with("DISPLAY-CONSOLE") {
                         if let Some(s) = parse_announcement(&text) {
-                            if !out.iter().any(|o| o.addr == s.addr) {
+                            if !out.iter().any(|o| o.addr == s.addr && o.port == s.port) {
                                 out.push(s);
                             }
                         }
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(_) => break,
             }
         }
     }
-    // Fallback: also probe the local machine's own console (localhost).
+    let port = crate::protocol::tcp_port();
     if TcpStream::connect_timeout(
-        &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), crate::protocol::tcp_port()),
+        &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
         Duration::from_millis(200),
     )
     .is_ok()
     {
         let s = DiscoveredServer {
             addr: IpAddr::V4(Ipv4Addr::LOCALHOST),
-            name: "This PC (Display Console)".to_string(),
+            port,
+            name: "This PC (HKM DISPLAY CONSOLE)".to_string(),
             host: backend::hostname(),
             version: backend::APP_VERSION.to_string(),
         };
-        if !out.iter().any(|o| o.addr == s.addr) {
+        if !out.iter().any(|o| o.addr == s.addr && o.port == s.port) {
             out.push(s);
         }
     }
@@ -790,9 +914,12 @@ fn parse_announcement(text: &str) -> Option<DiscoveredServer> {
     let mut host = String::new();
     let mut version = String::new();
     let mut addr: Option<IpAddr> = None;
+    let mut port = crate::protocol::tcp_port();
     for part in text.split_whitespace() {
-        if let Some(v) = part.strip_prefix("v") {
-            version = v.to_string();
+        if let Some(v) = part.strip_prefix('v') {
+            if !part.contains('=') {
+                version = v.to_string();
+            }
         }
         if let Some(h) = part.strip_prefix("host=") {
             host = h.to_string();
@@ -800,47 +927,55 @@ fn parse_announcement(text: &str) -> Option<DiscoveredServer> {
         if let Some(ip) = part.strip_prefix("ip=") {
             addr = ip.parse().ok();
         }
+        if let Some(p) = part.strip_prefix("port=") {
+            if let Ok(parsed) = p.parse::<u16>() {
+                if parsed > 0 {
+                    port = parsed;
+                }
+            }
+        }
         if let Some(n) = part.strip_prefix("name=") {
             name = n.to_string();
         }
     }
     let addr = addr?;
     if name.is_empty() {
-        name = format!("Console @ {addr}");
+        name = format!("HKM Console @ {addr}");
     }
     Some(DiscoveredServer {
         addr,
+        port,
         name,
         host,
         version,
     })
 }
 
-/// Connect and stream until stopped or the connection drops.
 fn run_stream(
     addr: IpAddr,
+    port: u16,
     password: &str,
     tx: std::sync::mpsc::Sender<StreamEvent>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> Result<(), String> {
-    let port = crate::protocol::tcp_port();
+    stop: Arc<AtomicBool>,
+) -> Result<String, String> {
     let sock_addr = SocketAddr::new(addr, port);
-    let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5))
-        .map_err(|e| {
-            format!(
-                "Could not reach {addr}:{port} ({e}). Make sure the Console is open, the server is ON, and both devices are on the same network."
-            )
-        })?;
+    let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5)).map_err(|e| {
+        format!(
+            "Could not reach {addr}:{port} ({e}). Ensure HKM DISPLAY CONSOLE is open with Sharing ON."
+        )
+    })?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
+        .set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
+    stream.set_nodelay(true).ok();
 
     let _ = tx.send(StreamEvent::Stage(
         ConnState::WaitingChallenge,
-        format!("Reached {addr}:{port}. Waiting for the console..."),
+        format!("Reached {addr}:{port}. Waiting for HKM DISPLAY CONSOLE..."),
+        30,
     ));
 
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
@@ -859,19 +994,25 @@ fn run_stream(
         .map_err(|e| e.to_string())?;
     stream.flush().map_err(|e| e.to_string())?;
 
-    // Challenge
     let mut line = String::new();
     reader
         .read_line(&mut line)
         .map_err(|e| format!("challenge: {e}"))?;
-    let challenge = crate::protocol::decode(line.trim()).ok_or_else(|| "bad challenge".to_string())?;
+    let challenge =
+        crate::protocol::decode(line.trim()).ok_or_else(|| "bad challenge".to_string())?;
     let (salt, server_name, server_version) = match challenge {
-        Message::Challenge { salt, server_name, server_version, .. } => (salt, server_name, server_version),
+        Message::Challenge {
+            salt,
+            server_name,
+            server_version,
+            ..
+        } => (salt, server_name, server_version),
         _ => return Err("expected challenge".to_string()),
     };
     let _ = tx.send(StreamEvent::Stage(
         ConnState::WaitingAuth,
         format!("Found {server_name} (v{server_version}). Signing in..."),
+        30,
     ));
 
     let proof = backend::proof(&salt, password);
@@ -880,7 +1021,6 @@ fn run_stream(
         .map_err(|e| e.to_string())?;
     stream.flush().map_err(|e| e.to_string())?;
 
-    // AuthResult + Session
     let mut line = String::new();
     reader
         .read_line(&mut line)
@@ -888,37 +1028,95 @@ fn run_stream(
     let auth = crate::protocol::decode(line.trim()).ok_or_else(|| "bad auth".to_string())?;
     match auth {
         Message::AuthResult { ok: true, .. } => {}
-        Message::AuthResult { ok: false, message, .. } => return Err(format!("Authentication failed: {message}")),
+        Message::AuthResult {
+            ok: false, message, ..
+        } => return Err(format!("Authentication failed: {message}")),
         _ => return Err("expected auth result".to_string()),
     }
     let mut line = String::new();
     reader
         .read_line(&mut line)
         .map_err(|e| format!("session: {e}"))?;
-    let session = crate::protocol::decode(line.trim()).ok_or_else(|| "bad session".to_string())?;
+    let session =
+        crate::protocol::decode(line.trim()).ok_or_else(|| "bad session".to_string())?;
     let fps = match session {
-        Message::Session { fps, .. } => fps,
+        Message::Session { fps, .. } => fps.max(1),
         _ => 30,
     };
     let _ = tx.send(StreamEvent::Stage(
         ConnState::Connecting,
-        format!("Connected to {server_name} (v{server_version}) at up to {fps} fps. Waiting for the first frame..."),
+        format!("Connected to {server_name} (v{server_version}) at up to {fps} fps. Waiting for first frame..."),
+        fps,
     ));
 
-    let mut reader = reader;
+    // Off-thread JPEG decoder (latest-frame-wins, drops intermediate frames when busy).
+    let slot: Arc<(Mutex<Option<StreamFrame>>, Condvar)> =
+        Arc::new((Mutex::new(None), Condvar::new()));
+    let slot_dec = slot.clone();
+    let stop_dec = stop.clone();
+    let tx_dec = tx.clone();
+    let decode_handle = std::thread::Builder::new()
+        .name("viewer-decode".into())
+        .spawn(move || loop {
+            let frame = {
+                let (lock, cv) = &*slot_dec;
+                let mut guard = lock.lock().unwrap();
+                while guard.is_none() && !stop_dec.load(Ordering::Relaxed) {
+                    let (g, _) = cv.wait_timeout(guard, Duration::from_millis(200)).unwrap();
+                    guard = g;
+                }
+                if stop_dec.load(Ordering::Relaxed) {
+                    break;
+                }
+                guard.take()
+            };
+            let Some(frame) = frame else {
+                continue;
+            };
+            if let Ok(img) = image::load_from_memory(&frame.jpeg) {
+                let (w, h) = (img.width(), img.height());
+                let rgba = img.to_rgba8();
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                    [w as usize, h as usize],
+                    rgba.as_raw(),
+                );
+                let _ = tx_dec.send(StreamEvent::Decoded(DecodedFrame {
+                    image: color_image,
+                    w,
+                    h,
+                    jpeg_len: frame.jpeg.len(),
+                    latency_ms: if frame.rtt_ms > 0.0 {
+                        frame.rtt_ms
+                    } else {
+                        frame.arrived_at.elapsed().as_secs_f32() * 1000.0
+                    },
+                }));
+            }
+        })
+        .ok();
+
     let mut seq_expected: Option<u64> = None;
+    let mut frames_received = 0u64;
+    let mut bytes_received = 0u64;
+    let mut close_reason = "Disconnected by HKM DISPLAY CONSOLE.".to_string();
+
     loop {
-        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed) {
             let _ = stream.write_all(&crate::protocol::encode(&Message::Bye {
                 reason: "viewer closed".to_string(),
             }));
+            let _ = stream.flush();
+            close_reason = "Disconnected.".to_string();
             break;
         }
         let mut line = String::new();
         match reader.read_line(&mut line) {
-            Ok(0) => break, // server closed
+            Ok(0) => break,
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
                 continue;
             }
             Err(_) => break,
@@ -927,8 +1125,11 @@ fn run_stream(
             continue;
         };
         match msg {
-            Message::Frame { seq, jpeg_b64 } => {
-                // in-order guard (drop stale duplicates)
+            Message::Frame {
+                seq,
+                jpeg_b64,
+                rtt_ms,
+            } => {
                 if let Some(expected) = seq_expected {
                     if seq < expected {
                         continue;
@@ -936,24 +1137,52 @@ fn run_stream(
                 }
                 seq_expected = Some(seq);
                 let jpeg = backend::base64_decode(&jpeg_b64);
-                let _ = tx.send(StreamEvent::Frame(StreamFrame { seq, jpeg, at: Instant::now() }));
+                let jpeg_len = jpeg.len() as u64;
+                frames_received += 1;
+                bytes_received += jpeg_len;
+
+                {
+                    let (lock, cv) = &*slot;
+                    let mut guard = lock.lock().unwrap();
+                    *guard = Some(StreamFrame {
+                        jpeg,
+                        rtt_ms,
+                        arrived_at: Instant::now(),
+                    });
+                    cv.notify_one();
+                }
+
+                let _ = stream.write_all(&crate::protocol::encode(&Message::Stats {
+                    client_id: client_id.clone(),
+                    frames_received,
+                    bytes_received,
+                    latency_ms: rtt_ms,
+                    ack_seq: seq,
+                }));
+                let _ = stream.flush();
             }
-            Message::Bye { .. } | Message::Error { .. } => break,
+            Message::Bye { reason } => {
+                if !reason.is_empty() {
+                    close_reason = reason;
+                }
+                break;
+            }
+            Message::Error { message } => {
+                stop.store(true, Ordering::Relaxed);
+                slot.1.notify_all();
+                if let Some(dh) = decode_handle {
+                    let _ = dh.join();
+                }
+                return Err(message);
+            }
             _ => {}
         }
-        // report stats occasionally
-        if self_stats_count(seq_expected.unwrap_or(0)) % 60 == 0 {
-            let _ = stream.write_all(&crate::protocol::encode(&Message::Stats {
-                client_id: client_id.clone(),
-                frames_received: seq_expected.unwrap_or(0),
-                bytes_received: 0,
-                latency_ms: 0.0,
-            }));
-        }
     }
-    Ok(())
-}
 
-fn self_stats_count(_x: u64) -> u64 {
-    0
+    stop.store(true, Ordering::Relaxed);
+    slot.1.notify_all();
+    if let Some(dh) = decode_handle {
+        let _ = dh.join();
+    }
+    Ok(close_reason)
 }

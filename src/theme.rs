@@ -1,35 +1,39 @@
 use egui::{Color32, FontFamily, FontId, Stroke, TextStyle, Visuals};
 
-// Palette recovered from the original console (MainWindow.xaml / SCRightPanel*.xaml)
-pub const BG_WINDOW: Color32 = Color32::from_rgb(3, 25, 3);
-pub const BG_MAIN: Color32 = Color32::from_rgb(4, 22, 4);
-pub const BG_SIDEBAR: Color32 = Color32::from_rgb(2, 18, 2);
-pub const BG_CARD: Color32 = Color32::from_rgb(8, 36, 12);
-pub const BG_CARD_SOFT: Color32 = Color32::from_rgb(6, 29, 9);
-pub const BG_CARD_HOVER: Color32 = Color32::from_rgb(13, 52, 19);
-pub const BG_INPUT: Color32 = Color32::from_rgb(3, 18, 5);
-pub const BORDER: Color32 = Color32::from_rgb(1, 120, 40); // #017828
-pub const BORDER_SOFT: Color32 = Color32::from_rgb(20, 78, 30);
-pub const HEADER_BG: Color32 = Color32::from_rgb(1, 120, 40); // #017828
-pub const HEADER_BG_DARK: Color32 = Color32::from_rgb(1, 92, 32);
-pub const ACCENT: Color32 = Color32::from_rgb(54, 176, 54); // #36B036
-pub const ACCENT_BRIGHT: Color32 = Color32::from_rgb(108, 191, 130); // #6CBF82
-pub const NAV_ROOT: Color32 = Color32::from_rgb(0, 148, 49); // #009431 (SCTreeView.ItemInitialize)
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(224, 239, 228);
-pub const TEXT_TITLE: Color32 = Color32::from_rgb(181, 220, 190); // #B5DCBE
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(176, 179, 177); // #B0B3B1
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(120, 146, 126);
-pub const WARN: Color32 = Color32::from_rgb(236, 184, 82);
-pub const ERROR: Color32 = Color32::from_rgb(238, 112, 99);
-pub const OK: Color32 = Color32::from_rgb(108, 191, 130);
+// HKM DISPLAY CONSOLE — Cobalt & Midnight Slate Brand Palette
+pub const BG_WINDOW: Color32 = Color32::from_rgb(7, 13, 24); // #070D18
+pub const BG_MAIN: Color32 = Color32::from_rgb(9, 17, 31); // #09111F
+pub const BG_SIDEBAR: Color32 = Color32::from_rgb(6, 12, 22); // #060C16
+pub const BG_CARD: Color32 = Color32::from_rgb(13, 25, 45); // #0D192D
+pub const BG_CARD_SOFT: Color32 = Color32::from_rgb(11, 21, 38); // #0B1526
+pub const BG_CARD_HOVER: Color32 = Color32::from_rgb(20, 39, 70); // #142746
+pub const BG_INPUT: Color32 = Color32::from_rgb(6, 14, 27); // #060E1B
 
-pub const WALL_FILL: Color32 = Color32::from_rgb(16, 44, 23); // #102C17
-pub const WALL_STROKE: Color32 = Color32::from_rgb(251, 253, 251); // #FBFDFB
-pub const CLIENT_CONNECTED_FILL: Color32 = Color32::from_rgb(0, 128, 0); // #008000
-pub const CLIENT_DISCONNECTED_FILL: Color32 = Color32::from_rgb(105, 105, 105); // DimGray
-/// `SCUtil.StatusBarSet` (0x06000153 @ 0x410a5c) sets footer dots to WPF Colors.LightGreen / DimGray.
-pub const FOOTER_LIT: Color32 = Color32::from_rgb(144, 238, 144); // LightGreen
-pub const FOOTER_DIM: Color32 = Color32::from_rgb(105, 105, 105); // DimGray
+pub const BORDER: Color32 = Color32::from_rgb(37, 99, 235); // #2563EB
+pub const BORDER_SOFT: Color32 = Color32::from_rgb(28, 49, 84); // #1C3154
+pub const HEADER_BG: Color32 = Color32::from_rgb(15, 39, 82); // #0F2752
+pub const HEADER_BG_DARK: Color32 = Color32::from_rgb(10, 26, 56); // #0A1A38
+
+pub const ACCENT: Color32 = Color32::from_rgb(37, 99, 235); // #2563EB (Primary HKM Blue)
+pub const ACCENT_BRIGHT: Color32 = Color32::from_rgb(56, 189, 248); // #38BDF8 (Electric Sky Blue)
+pub const NAV_ROOT: Color32 = Color32::from_rgb(96, 165, 250); // #60A5FA (Royal Sky)
+
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(232, 240, 254); // #E8F0FE
+pub const TEXT_TITLE: Color32 = Color32::from_rgb(191, 219, 254); // #BFDBFE
+pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(154, 173, 201); // #9AADC9
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(100, 118, 148); // #647694
+
+pub const WARN: Color32 = Color32::from_rgb(245, 158, 11); // #F59E0B
+pub const ERROR: Color32 = Color32::from_rgb(248, 113, 113); // #F87171
+pub const OK: Color32 = Color32::from_rgb(56, 189, 248); // #38BDF8
+
+pub const WALL_FILL: Color32 = Color32::from_rgb(11, 28, 56); // #0B1C38
+pub const WALL_STROKE: Color32 = Color32::from_rgb(96, 165, 250); // #60A5FA
+pub const CLIENT_CONNECTED_FILL: Color32 = Color32::from_rgb(29, 78, 216); // #1D4ED8
+pub const CLIENT_DISCONNECTED_FILL: Color32 = Color32::from_rgb(51, 65, 85); // #334155
+
+pub const FOOTER_LIT: Color32 = Color32::from_rgb(56, 189, 248); // #38BDF8
+pub const FOOTER_DIM: Color32 = Color32::from_rgb(71, 85, 105); // #475569
 
 pub fn setup_style(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
@@ -39,28 +43,28 @@ pub fn setup_style(ctx: &egui::Context) {
     visuals.extreme_bg_color = BG_INPUT;
     visuals.faint_bg_color = BG_CARD_SOFT;
     visuals.code_bg_color = BG_INPUT;
-    visuals.selection.bg_fill = Color32::from_rgb(22, 96, 38);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT_BRIGHT);
+    visuals.selection.bg_fill = Color32::from_rgb(29, 78, 216);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_BRIGHT);
     visuals.hyperlink_color = ACCENT_BRIGHT;
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_SOFT);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(12, 48, 18);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(10, 40, 15);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_SOFT);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(17, 34, 62);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(14, 28, 52);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SOFT);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.hovered.bg_fill = BG_CARD_HOVER;
     visuals.widgets.hovered.weak_bg_fill = BG_CARD_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(21, 92, 34);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(21, 92, 34);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    visuals.widgets.open.bg_fill = Color32::from_rgb(16, 62, 24);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
-    visuals.window_corner_radius = egui::CornerRadius::same(10);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_BRIGHT);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(29, 78, 216);
+    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(29, 78, 216);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_BRIGHT);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.open.bg_fill = Color32::from_rgb(20, 42, 78);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.window_corner_radius = egui::CornerRadius::same(12);
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
     visuals.window_shadow = egui::epaint::Shadow::NONE;
 
@@ -68,8 +72,8 @@ pub fn setup_style(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style.visuals = visuals;
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
-    style.spacing.interact_size.y = 24.0;
+    style.spacing.button_padding = egui::vec2(11.0, 6.0);
+    style.spacing.interact_size.y = 26.0;
     style.spacing.scroll = egui::style::ScrollStyle::thin();
     style.text_styles.insert(
         TextStyle::Body,
@@ -91,6 +95,5 @@ pub fn setup_style(ctx: &egui::Context) {
         TextStyle::Monospace,
         FontId::new(12.5, FontFamily::Monospace),
     );
-    let style = style.clone();
     ctx.all_styles_mut(move |s| *s = style.clone());
 }

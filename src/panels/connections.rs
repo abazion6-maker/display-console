@@ -1,8 +1,7 @@
 use crate::model::*;
 use crate::theme::*;
 use crate::widgets::*;
-use egui::{Align2, Color32, CornerRadius, FontId, RichText, Sense, Stroke, Ui};
-use std::cmp::Ordering;
+use egui::{Align2, Color32, CornerRadius, FontId, Id, RichText, Sense, Stroke, Ui};
 
 enum ConnAction {
     Select(String),
@@ -32,22 +31,87 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
         }
     }
 
-    page_title(ui, "Connections", "Attached devices, live sessions and history");
-    ui.add_space(6.0);
+    page_title(
+        ui,
+        "Devices & Sessions",
+        "Inspect live viewer telemetry, wall assignments and persistent session history",
+    );
 
+    let mut show_history = ui
+        .data_mut(|d| *d.get_temp_mut_or_default::<bool>(Id::new("conn_show_history")));
     let mut action: Option<ConnAction> = None;
-    ui.horizontal(|ui| {
-        if tab_button(ui, "Root Connections", state.conn_tab == ConnTab::Root).clicked() {
+
+    ui.horizontal_wrapped(|ui| {
+        if tab_button(
+            ui,
+            "All Devices",
+            !show_history && state.conn_tab == ConnTab::Root && state.conn_filter == ConnFilter::Root,
+        )
+        .clicked()
+        {
+            show_history = false;
             state.conn_tab = ConnTab::Root;
+            state.conn_filter = ConnFilter::Root;
         }
-        if tab_button(ui, "Connections active", state.conn_tab == ConnTab::Active).clicked() {
+        if tab_button(
+            ui,
+            "Live Streams",
+            !show_history && state.conn_tab == ConnTab::Active,
+        )
+        .clicked()
+        {
+            show_history = false;
             state.conn_tab = ConnTab::Active;
         }
-        if tab_button(ui, "Connections inactive", state.conn_tab == ConnTab::Inactive).clicked() {
+        if tab_button(
+            ui,
+            "Offline",
+            !show_history && state.conn_tab == ConnTab::Inactive,
+        )
+        .clicked()
+        {
+            show_history = false;
             state.conn_tab = ConnTab::Inactive;
         }
+        if tab_button(
+            ui,
+            "LAN",
+            !show_history && state.conn_tab == ConnTab::Root && state.conn_filter == ConnFilter::Lan,
+        )
+        .clicked()
+        {
+            show_history = false;
+            state.conn_tab = ConnTab::Root;
+            state.conn_filter = ConnFilter::Lan;
+        }
+        if tab_button(
+            ui,
+            "USB",
+            !show_history && state.conn_tab == ConnTab::Root && state.conn_filter == ConnFilter::Usb,
+        )
+        .clicked()
+        {
+            show_history = false;
+            state.conn_tab = ConnTab::Root;
+            state.conn_filter = ConnFilter::Usb;
+        }
+        if tab_button(
+            ui,
+            &format!("Session History ({})", state.session_history.len()),
+            show_history,
+        )
+        .clicked()
+        {
+            show_history = true;
+        }
     });
-    ui.add_space(6.0);
+    ui.data_mut(|d| d.insert_temp(Id::new("conn_show_history"), show_history));
+    ui.add_space(8.0);
+
+    if show_history {
+        render_history(ui, state);
+        return;
+    }
 
     let visible_count = visible_list_indices(state).len();
     ui.horizontal(|ui| {
@@ -74,12 +138,12 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
 
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
-            ui.set_width(272.0);
+            ui.set_width(276.0);
             render_list(ui, state, &mut action);
         });
-        ui.add_space(2.0);
-        ui.separator();
         ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(6.0);
         ui.vertical(|ui| {
             ui.set_min_width(250.0);
             render_detail(ui, state, &mut action);
@@ -89,6 +153,56 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
     if let Some(act) = action {
         apply_action(state, act);
     }
+}
+
+fn render_history(ui: &mut Ui, state: &State) {
+    section_header(ui, "PERSISTED SESSION LOG");
+    card(ui, |ui| {
+        if state.session_history.is_empty() {
+            hint_text(
+                ui,
+                "No completed viewer sessions recorded yet. Connect a desktop or Android Display Viewer and disconnect to record a session entry.",
+            );
+            return;
+        }
+        for row in &state.session_history {
+            soft_card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    dot(ui, ACCENT_BRIGHT);
+                    ui.label(
+                        RichText::new(&row.description)
+                            .size(13.0)
+                            .strong()
+                            .color(TEXT_TITLE),
+                    );
+                    ui.label(
+                        RichText::new(row.client_id.to_uppercase())
+                            .size(11.0)
+                            .monospace()
+                            .color(TEXT_MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let color = if row.reason == "Disconnected properly" {
+                            ACCENT_BRIGHT
+                        } else {
+                            WARN
+                        };
+                        status_pill(ui, &row.reason, color);
+                    });
+                });
+                ui.add_space(2.0);
+                hint_text(
+                    ui,
+                    &format!(
+                        "Started: {}  ·  Ended: {}",
+                        row.connected_at,
+                        row.disconnected_at.as_deref().unwrap_or("--")
+                    ),
+                );
+            });
+            ui.add_space(5.0);
+        }
+    });
 }
 
 fn apply_action(state: &mut State, act: ConnAction) {
@@ -115,9 +229,8 @@ fn apply_action(state: &mut State, act: ConnAction) {
                 "Unassigned {} from its video wall.",
                 name
             )));
-            if let Some(w) = state.selected_wall {
+            if state.selected_wall.is_some() {
                 state.sync_wall_edit();
-                let _ = w;
             }
         }
         ConnAction::Delete(id, name) => {
@@ -143,11 +256,11 @@ fn apply_action(state: &mut State, act: ConnAction) {
 fn filter_label(state: &State) -> String {
     match state.conn_tab {
         ConnTab::Active => "active".to_string(),
-        ConnTab::Inactive => "inactive".to_string(),
+        ConnTab::Inactive => "offline".to_string(),
         ConnTab::Root => match state.conn_filter {
             ConnFilter::Root => "listed".to_string(),
             ConnFilter::Usb => "USB".to_string(),
-            ConnFilter::Lan => "Local Area Network".to_string(),
+            ConnFilter::Lan => "LAN".to_string(),
             ConnFilter::Disconnected => "disconnected".to_string(),
         },
     }
@@ -229,24 +342,24 @@ fn build_groups(state: &State) -> Vec<Group> {
                         .collect(),
                 );
                 groups.push(Group {
-                    title: "USB".to_string(),
+                    title: "USB Viewers".to_string(),
                     filter: Some(ConnFilter::Usb),
                     indices: usb,
                 });
                 groups.push(Group {
-                    title: "Local Area Network".to_string(),
+                    title: "LAN Viewers".to_string(),
                     filter: Some(ConnFilter::Lan),
                     indices: lan,
                 });
                 groups.push(Group {
-                    title: "Disconnected (previous)".to_string(),
+                    title: "Previously Connected".to_string(),
                     filter: Some(ConnFilter::Disconnected),
                     indices: disc,
                 });
             }
             ConnFilter::Usb => {
                 groups.push(Group {
-                    title: "USB".to_string(),
+                    title: "USB Viewers".to_string(),
                     filter: None,
                     indices: sort_indices(
                         state,
@@ -262,7 +375,7 @@ fn build_groups(state: &State) -> Vec<Group> {
             }
             ConnFilter::Lan => {
                 groups.push(Group {
-                    title: "Local Area Network".to_string(),
+                    title: "LAN Viewers".to_string(),
                     filter: None,
                     indices: sort_indices(
                         state,
@@ -278,7 +391,7 @@ fn build_groups(state: &State) -> Vec<Group> {
             }
             ConnFilter::Disconnected => {
                 groups.push(Group {
-                    title: "Disconnected (previous)".to_string(),
+                    title: "Previously Connected".to_string(),
                     filter: None,
                     indices: sort_indices(
                         state,
@@ -295,7 +408,7 @@ fn build_groups(state: &State) -> Vec<Group> {
         },
         ConnTab::Active => {
             groups.push(Group {
-                title: "Connections active".to_string(),
+                title: "Live Streams".to_string(),
                 filter: None,
                 indices: sort_indices(
                     state,
@@ -311,7 +424,7 @@ fn build_groups(state: &State) -> Vec<Group> {
         }
         ConnTab::Inactive => {
             groups.push(Group {
-                title: "Connections inactive".to_string(),
+                title: "Offline Devices".to_string(),
                 filter: None,
                 indices: sort_indices(
                     state,
@@ -337,10 +450,10 @@ fn render_list(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
         let header_resp = ui
             .add(
                 egui::Button::new(
-                    RichText::new(format!("{}  ({})", group.title, group.indices.len()))
+                    RichText::new(format!("{} ({})", group.title, group.indices.len()))
                         .size(11.5)
                         .strong()
-                        .color(ACCENT),
+                        .color(ACCENT_BRIGHT),
                 )
                 .frame(false),
             )
@@ -351,17 +464,13 @@ fn render_list(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
             }
         }
         if group.indices.is_empty() {
-            ui.label(
-                RichText::new("    none")
-                    .size(11.0)
-                    .color(TEXT_MUTED),
-            );
+            ui.label(RichText::new("    none").size(11.0).color(TEXT_MUTED));
         }
         for &i in &group.indices {
             let c = &state.clients[i];
             client_row(ui, state, c, action);
         }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
     }
     if !any {
         ui.label(RichText::new("No devices.").size(12.0).color(TEXT_SECONDARY));
@@ -381,41 +490,41 @@ fn truncate(s: &str, max_chars: usize) -> String {
 fn client_row(ui: &mut Ui, state: &State, c: &Client, action: &mut Option<ConnAction>) {
     let selected = state.selected_client.as_deref() == Some(c.id.as_str());
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 46.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 48.0), Sense::click());
     let connected = state.effective_connected(c);
     let bg = if selected {
-        Color32::from_rgb(22, 88, 36)
+        Color32::from_rgb(20, 48, 96)
     } else if resp.hovered() {
         BG_CARD_HOVER
     } else {
         BG_CARD_SOFT
     };
     let stroke = if selected {
-        Stroke::new(1.0, ACCENT)
+        Stroke::new(1.2_f32, ACCENT_BRIGHT)
     } else {
-        Stroke::new(1.0, BORDER_SOFT)
+        Stroke::new(1.0_f32, BORDER_SOFT)
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(7), bg);
-    painter.rect_stroke(rect, CornerRadius::same(7), stroke, egui::StrokeKind::Inside);
+    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    painter.rect_stroke(rect, CornerRadius::same(8), stroke, egui::StrokeKind::Inside);
     painter.circle_filled(
         egui::pos2(rect.left() + 14.0, rect.top() + 17.0),
         4.0,
         if connected { ACCENT_BRIGHT } else { TEXT_MUTED },
     );
     painter.text(
-        egui::pos2(rect.left() + 26.0, rect.top() + 14.0),
+        egui::pos2(rect.left() + 26.0, rect.top() + 15.0),
         Align2::LEFT_CENTER,
         truncate(&c.description.to_uppercase(), 17),
         FontId::new(13.0, egui::FontFamily::Proportional),
         TEXT_PRIMARY,
     );
     painter.text(
-        egui::pos2(rect.left() + 26.0, rect.top() + 31.0),
+        egui::pos2(rect.left() + 26.0, rect.top() + 33.0),
         Align2::LEFT_CENTER,
         format!(
             "{}  ·  {}  ·  {}",
-            c.id,
+            truncate(&c.id, 8),
             c.os.label(),
             c.conn.label()
         ),
@@ -432,11 +541,11 @@ fn client_row(ui: &mut Ui, state: &State, c: &Client, action: &mut Option<ConnAc
                 ACCENT_BRIGHT,
             );
             painter.text(
-                egui::pos2(rect.right() - 12.0, rect.top() + 31.0),
+                egui::pos2(rect.right() - 12.0, rect.top() + 32.0),
                 Align2::RIGHT_CENTER,
-                if connected { "online" } else { "offline" },
+                if connected { "live" } else { "offline" },
                 FontId::new(10.0, egui::FontFamily::Proportional),
-                if connected { ACCENT } else { TEXT_MUTED },
+                if connected { ACCENT_BRIGHT } else { TEXT_MUTED },
             );
         }
         None => {
@@ -448,11 +557,11 @@ fn client_row(ui: &mut Ui, state: &State, c: &Client, action: &mut Option<ConnAc
                 TEXT_MUTED,
             );
             painter.text(
-                egui::pos2(rect.right() - 12.0, rect.top() + 31.0),
+                egui::pos2(rect.right() - 12.0, rect.top() + 32.0),
                 Align2::RIGHT_CENTER,
-                if connected { "online" } else { "offline" },
+                if connected { "live" } else { "offline" },
                 FontId::new(10.0, egui::FontFamily::Proportional),
-                if connected { ACCENT } else { TEXT_MUTED },
+                if connected { ACCENT_BRIGHT } else { TEXT_MUTED },
             );
         }
     }
@@ -494,13 +603,17 @@ fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
                     .size(14.0)
                     .color(TEXT_SECONDARY),
             );
-            hint_text(ui, "Pick a device from the list to inspect it.");
+            hint_text(
+                ui,
+                "Connect a desktop or Android Display Viewer, then click a device on the left to inspect live stream metrics.",
+            );
         });
         return;
     };
 
     let connected = state.effective_connected(&c);
     ui.horizontal(|ui| {
+        signal_bars(ui, connected, ACCENT_BRIGHT);
         ui.label(
             RichText::new(c.description.to_uppercase())
                 .size(17.0)
@@ -509,11 +622,11 @@ fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if connected {
-                status_pill(ui, "Connected", ACCENT_BRIGHT);
+                status_pill(ui, "Streaming", ACCENT_BRIGHT);
             } else if !c.connected {
                 status_pill(ui, "Disconnected", ERROR);
             } else {
-                status_pill(ui, "Server OFF", TEXT_MUTED);
+                status_pill(ui, "Sharing OFF", TEXT_MUTED);
             }
         });
     });
@@ -534,13 +647,13 @@ fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
     });
     ui.add_space(8.0);
 
-    section_header(ui, "DEVICE");
+    section_header(ui, "DEVICE IDENTITY");
     soft_card(ui, |ui| {
         kv_row(ui, "Client ID", &c.id.to_uppercase());
         kv_row(ui, "Description", &c.description.to_uppercase());
-        kv_row(ui, "Client type", c.os.label());
-        kv_row(ui, "Connection type", c.conn.label());
-        kv_row(ui, "License type", c.license.label_for(c.os));
+        kv_row(ui, "Platform", c.os.label());
+        kv_row(ui, "Transport", c.conn.label());
+        kv_row(ui, "License class", c.license.label_for(c.os));
         let mode = c
             .display_mode
             .with_wall_suffix(c.wall.is_some() && state.effective_videowall_enabled());
@@ -551,7 +664,7 @@ fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
         } else {
             format!("USB  ({})", c.hostname)
         };
-        kv_row(ui, "IP / hostname", &ip_host);
+        kv_row(ui, "Endpoint", &ip_host);
         let wall_text = match c.wall {
             Some(w) => format!("Video Wall {}", w),
             None => "Unassigned".to_string(),
@@ -560,20 +673,28 @@ fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
     });
 
     ui.add_space(8.0);
-    section_header(ui, "SESSION & STREAM");
+    section_header(ui, "LIVE STREAM & TIMING");
     soft_card(ui, |ui| {
-        kv_row(ui, "Target ID", &c.target_id);
-        kv_row(ui, "Adapter LUID", &c.adapter_luid);
-        kv_row(ui, "Encoding type", c.encoding.label());
-        kv_row(ui, "Connection date", &c.connect_date);
-        kv_row(ui, "Connection time", &c.connection_time_text());
-        kv_row(ui, "Connection start", &c.connect_start);
-        kv_row(ui, "Connection stop", &c.connect_stop);
         kv_row(
             ui,
-            "Statistics",
+            "Target ID",
+            if c.target_id.is_empty() {
+                "—"
+            } else {
+                &c.target_id
+            },
+        );
+        kv_row(ui, "Adapter LUID", &c.adapter_luid);
+        kv_row(ui, "Encoding", c.encoding.label());
+        kv_row(ui, "First seen", &c.connect_date);
+        kv_row(ui, "Session status", &c.connection_time_text());
+        kv_row(ui, "Connected at", &c.connect_start);
+        kv_row(ui, "Disconnected at", &c.connect_stop);
+        kv_row(
+            ui,
+            "Live throughput",
             &format!(
-                "{}  ·  {:.1} fps  ·  {:.1} ms latency",
+                "{}  ·  {:.1} fps  ·  {:.1} ms RTT",
                 format_bits(c.bits_per_sec),
                 c.frames_per_sec,
                 c.latency_ms
@@ -589,6 +710,6 @@ fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
     ui.add_space(6.0);
     hint_text(
         ui,
-        "Right-click a device for Assign, Unassign and Delete. The Delete key removes the selected device.",
+        "Right-click a device row for quick actions, or press Delete to remove it.",
     );
 }

@@ -24,14 +24,14 @@ fn confirm_modal(ctx: &Context, state: &mut State) {
     };
     let (title, message, action_label) = match &dialog.kind {
         ConfirmKind::ClearSettings => (
-            "Clear console settings",
-            "This action will delete all console settings, devices and video walls.\nDo you wish to continue?".to_string(),
+            "Clear HKM console settings",
+            "This action will delete all saved HKM DISPLAY CONSOLE settings, device records and video walls.\nDo you wish to continue?".to_string(),
             "Clear settings",
         ),
         ConfirmKind::ClearDisplaySettings => (
-            "Clear Windows display settings",
-            "This action will reset Windows display settings and remove all device-to-wall assignments.\nDo you wish to continue?".to_string(),
-            "Clear display settings",
+            "Clear video wall layout",
+            "This action will reset all video wall assignments and restore the default wall layout.\nDo you wish to continue?".to_string(),
+            "Clear layout",
         ),
         ConfirmKind::DeleteClient { name, .. } => (
             "Remove device",
@@ -56,7 +56,7 @@ fn confirm_modal(ctx: &Context, state: &mut State) {
             if action_button(ui, "Cancel").clicked() {
                 decision = Some(false);
             }
-            if action_button(ui, action_label).clicked() {
+            if danger_button(ui, action_label).clicked() {
                 decision = Some(true);
             }
         });
@@ -101,14 +101,27 @@ fn assign_modal(ctx: &Context, state: &mut State) {
 
     let mut decision: Option<bool> = None;
     let mut wall_text = dialog.wall_text.clone();
-    let mut error = dialog.error.clone();
+    let error = dialog.error.clone();
     Modal::new(Id::new("assign_modal")).show(ctx, |ui| {
         ui.set_max_width(390.0);
-        ui.label(RichText::new("Assign to Video Wall").size(17.0).strong().color(TEXT_TITLE));
+        ui.label(
+            RichText::new("Assign to Video Wall")
+                .size(17.0)
+                .strong()
+                .color(TEXT_TITLE),
+        );
         ui.add_space(4.0);
-        ui.label(RichText::new(format!("Device: {}", client_desc)).size(12.5).color(TEXT_SECONDARY));
+        ui.label(
+            RichText::new(format!("Device: {}", client_desc))
+                .size(12.5)
+                .color(TEXT_SECONDARY),
+        );
         ui.add_space(10.0);
-        ui.label(RichText::new("Wall index (0 - 100)").size(12.0).color(TEXT_SECONDARY));
+        ui.label(
+            RichText::new("Wall index (0 - 100)")
+                .size(12.0)
+                .color(TEXT_SECONDARY),
+        );
         let resp = ui.add(
             TextEdit::singleline(&mut wall_text)
                 .desired_width(90.0)

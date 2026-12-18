@@ -83,7 +83,7 @@ $ks = Join-Path $ksDir "display-viewer.jks"
 if (-not (Test-Path $ks)) {
     Write-Host "==> Creating signing key (keystore/display-viewer.jks, password: displayviewer)"
     New-Item -ItemType Directory -Force -Path $ksDir | Out-Null
-    & keytool -genkeypair -keystore $ks -storetype PKCS12 -alias displayviewer -keyalg RSA -keysize 2048 -validity 10000 -storepass displayviewer -keypass displayviewer -dname "CN=Display Viewer, OU=Own Build, O=Display Console Project, C=US" -noprompt
+    & keytool -genkeypair -keystore $ks -storetype PKCS12 -alias displayviewer -keyalg RSA -keysize 2048 -validity 10000 -storepass displayviewer -keypass displayviewer -dname "CN=Display Viewer, OU=HKM Display Console, O=HKM Display Console, C=US" -noprompt
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
 

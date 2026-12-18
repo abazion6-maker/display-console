@@ -21,16 +21,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Display Viewer network client. Pure Java so the same code runs on Android
- * and can be exercised from a desktop JVM test against the real console.
- *
- * Wire protocol (newline-delimited JSON over TCP 28252):
- *   viewer -> {"type":"hello","protocol":"display-console-1",...}
- *   console-> {"type":"challenge","salt":"...","server_name":"...","server_version":"..."}
- *   viewer -> {"type":"auth","proof":"sha256(salt + password) hex"}
- *   console-> {"type":"auth_result","ok":true|false,"message":"..."}
- *   console-> {"type":"session","width":W,"height":H,"fps":F}
- *   console-> {"type":"frame","seq":N,"jpeg_b64":"..."}  (repeated)
+ * Display Viewer network client for HKM DISPLAY CONSOLE. Pure Java so the same
+ * code runs on Android and can be exercised from a desktop JVM test against the
+ * running console server.
  */
 public final class ViewerClient {
     public static final int TCP_PORT = 28252;
@@ -39,9 +32,8 @@ public final class ViewerClient {
     public static final String VERSION = "1.0.0";
 
     public interface Listener {
-        /** stage is one of: connecting, waiting_challenge, waiting_auth, session, streaming */
         void onStage(String stage, String message);
-        void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived);
+        void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived, double rttMs);
         void onError(String message);
         void onClosed(String reason);
     }
@@ -66,8 +58,8 @@ public final class ViewerClient {
         }
 
         public String detail() {
-            if (host == null || host.isEmpty()) return ip;
-            return host + " \u2022 " + ip;
+            if (host == null || host.isEmpty()) return ip + ":" + port;
+            return host + " \u2022 " + ip + ":" + port;
         }
     }
 
@@ -75,7 +67,7 @@ public final class ViewerClient {
     private volatile Socket socket;
     private Thread thread;
 
-    /** Discover consoles by listening for UDP announcements on the discovery port. */
+    /** Discover HKM DISPLAY CONSOLE hosts via UDP broadcast announcements. */
     public static List<ConsoleInfo> discover(int discoveryPort, int timeoutMs) {
         List<ConsoleInfo> found = new ArrayList<>();
         DatagramSocket sock = null;
@@ -104,7 +96,7 @@ public final class ViewerClient {
                 if (!dup) found.add(info);
             }
         } catch (Exception ignored) {
-            // Discovery is best-effort; manual address still works.
+            // Discovery is best-effort; manual address entry still works.
         } finally {
             if (sock != null) sock.close();
         }
@@ -136,7 +128,7 @@ public final class ViewerClient {
         String host = kv.containsKey("host") ? kv.get("host") : "";
         String name = kv.get("name");
         if (name == null || name.isEmpty()) {
-            name = "Console @ " + ip;
+            name = "HKM Console @ " + ip;
         }
         String version = kv.get("v");
         if (version == null) version = "-";
@@ -145,7 +137,7 @@ public final class ViewerClient {
 
     /**
      * Resolve a manually typed address ("192.168.1.20", "192.168.1.20:28252",
-     * "my-pc" or "my-pc.local"). Runs DNS resolution, so call it off the UI thread.
+     * "my-pc" or "my-pc.local"). Call off the UI thread.
      */
     public static ConsoleInfo fromManualAddress(String raw, int defaultPort) throws UnknownHostException {
         String text = raw == null ? "" : raw.trim();
@@ -153,7 +145,6 @@ public final class ViewerClient {
         String cleaned = text
                 .replaceFirst("^https?://", "")
                 .replaceFirst("/.*$", "");
-        // IPv6 in brackets is not handled specially; this protocol is IPv4/LAN.
         int colon = cleaned.lastIndexOf(':');
         if (colon > 0 && colon < cleaned.length() - 1) {
             String maybePort = cleaned.substring(colon + 1);
@@ -169,7 +160,7 @@ public final class ViewerClient {
         if (hostPart.isEmpty()) throw new UnknownHostException("empty");
         InetAddress addr = InetAddress.getByName(hostPart);
         String ip = addr.getHostAddress();
-        return new ConsoleInfo("Console at " + ip, text, "-", ip, port);
+        return new ConsoleInfo("HKM Console at " + ip, text, "-", ip, port);
     }
 
     public static String sha256Hex(String text) {
@@ -237,7 +228,7 @@ public final class ViewerClient {
             } catch (IOException e) {
                 if (!stopped) {
                     listener.onError("Could not reach " + host + ":" + port + " (" + e.getMessage()
-                            + "). Make sure the Console is open, the server is ON, and both devices are on the same network.");
+                            + "). Ensure HKM DISPLAY CONSOLE is open with Sharing ON.");
                 }
                 return;
             }
@@ -248,7 +239,7 @@ public final class ViewerClient {
             BufferedWriter writer = new BufferedWriter(
                     new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8), 8192);
 
-            listener.onStage("waiting_challenge", "Reached " + host + ":" + port + ". Waiting for the console...");
+            listener.onStage("waiting_challenge", "Reached " + host + ":" + port + ". Waiting for HKM DISPLAY CONSOLE...");
             String clientId = randomClientId();
             String hello = Json.obj(
                     "type", "hello",
@@ -261,7 +252,7 @@ public final class ViewerClient {
 
             Map<String, Object> challenge = readObject(reader);
             if (challenge == null) {
-                if (!stopped) listener.onError("The console closed the connection before the handshake.");
+                if (!stopped) listener.onError("HKM DISPLAY CONSOLE closed the connection before the handshake.");
                 return;
             }
             String type = Json.str(challenge, "type", "");
@@ -311,11 +302,12 @@ public final class ViewerClient {
             }
             if (fps <= 0) fps = 30;
             listener.onStage("session", "Connected to " + serverName + " (v" + serverVersion
-                    + ") at up to " + fps + " fps. Waiting for the first frame...");
+                    + ") at up to " + fps + " fps. Waiting for first frame...");
 
             long frames = 0;
             long bytes = 0;
             long lastSeq = -1;
+            long lastFrameAt = 0;
             while (!stopped) {
                 String line;
                 try {
@@ -327,7 +319,7 @@ public final class ViewerClient {
                     return;
                 }
                 if (line == null) {
-                    if (!stopped) listener.onClosed("Disconnected by the console.");
+                    if (!stopped) listener.onClosed("Disconnected by HKM DISPLAY CONSOLE.");
                     return;
                 }
                 String trimmed = line.trim();
@@ -337,7 +329,7 @@ public final class ViewerClient {
                 String mt = Json.str(msg, "type", "");
                 if ("frame".equals(mt)) {
                     long seq = Json.num(msg, "seq", 0);
-                    if (seq < lastSeq) continue; // drop stale duplicates
+                    if (seq < lastSeq) continue;
                     lastSeq = seq;
                     String b64 = Json.str(msg, "jpeg_b64", "");
                     if (b64.isEmpty()) continue;
@@ -345,31 +337,34 @@ public final class ViewerClient {
                     if (jpeg.length == 0) continue;
                     frames++;
                     bytes += jpeg.length;
-                    listener.onFrame(jpeg, seq, fps, frames, bytes);
-                    // The console peeks for client messages between frames
-                    // (blocking up to its read timeout), so report stats after
-                    // every frame just like the desktop viewer does. This
-                    // keeps the stream flowing at full frame rate.
+                    double rttMs = Json.dbl(msg, "rtt_ms", 0.0);
+                    long now = System.currentTimeMillis();
+                    if (rttMs <= 0.0 && lastFrameAt > 0) {
+                        rttMs = Math.max(0L, now - lastFrameAt);
+                    }
+                    lastFrameAt = now;
+                    listener.onFrame(jpeg, seq, fps, frames, bytes, rttMs);
                     try {
                         sendLine(writer, Json.obj(
                                 "type", "stats",
                                 "client_id", clientId,
                                 "frames_received", frames,
                                 "bytes_received", bytes,
-                                "latency_ms", 0.0));
+                                "latency_ms", rttMs,
+                                "ack_seq", seq));
                     } catch (IOException e) {
                         if (!stopped) listener.onError("Connection lost: " + e.getMessage());
                         return;
                     }
                 } else if ("bye".equals(mt)) {
-                    if (!stopped) listener.onClosed("Disconnected by the console.");
+                    String reason = Json.str(msg, "reason", "Disconnected by HKM DISPLAY CONSOLE.");
+                    if (!stopped) listener.onClosed(reason);
                     return;
                 } else if ("error".equals(mt)) {
                     if (!stopped) listener.onError(Json.str(msg, "message", "The console reported an error."));
                     return;
                 }
             }
-            // Graceful close: tell the console we are leaving.
             if (stopped) {
                 try {
                     sendLine(writer, Json.obj("type", "bye", "reason", "viewer closed"));

@@ -2,8 +2,8 @@
 name = "display-console"
 version = "1.0.0"
 edition = "2021"
-description = "Display Console - share this computer's desktop over the network"
-authors = ["Display Console Team"]
+description = "HKM DISPLAY CONSOLE - multi-display sharing and video wall workspace"
+authors = ["HKM DISPLAY CONSOLE Team"]
 
 [[bin]]
 name = "display-console"
@@ -29,6 +29,9 @@ xcap = "0.9"
 ureq = { version = "2.12", features = ["json"] }
 webbrowser = "1.2"
 winreg = "0.52"
+
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 opt-level = 2

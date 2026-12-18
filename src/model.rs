@@ -1,7 +1,7 @@
 use chrono::Local;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 pub const TCP_PORT: u32 = 28252;
 pub const APP_VERSION: &str = crate::backend::APP_VERSION;
@@ -10,19 +10,24 @@ pub const DEFAULT_WALL_WIDTH: u32 = 3840;
 pub const DEFAULT_WALL_HEIGHT: u32 = 2160;
 pub const DEFAULT_LOSS_DELAY_MS: i64 = 45_000;
 pub const DEFAULT_CLOSE_DELAY_S: i64 = 0;
-/// Actual combo items in `SCRightPanelVideowall.xaml` (`CbWallFPS`): "60 fps", "30 fps".
-/// `SCVideowallManager.m_FPS = {120, 90, 60, 30}` exists in the binary but is never used.
 pub const WALL_FPS_OPTIONS: [u32; 2] = [60, 30];
-/// `WallSettingsUpdate` selects combo index 0 (60 fps) when no FPS value is stored.
 pub const DEFAULT_WALL_FPS: u32 = 60;
 pub const DIAGNOSTIC_DURATION: Duration = Duration::from_secs(5);
-pub const DEFAULT_PASSWORD: &str = "1A2B3C4D";
+pub const SWITCH_DURATION: Duration = Duration::from_secs(5);
 
-/// Where the app stores its data (SQLite DB + exports). The original used the
-/// registry; we use an app-data folder so nothing outside the app is touched.
+pub fn active_tcp_port() -> u16 {
+    crate::protocol::tcp_port()
+}
+
+/// Where the app stores its data (SQLite DB + exports). Uses `HKM_CONSOLE_DATA_DIR`
+/// when set (for isolated tests), otherwise the current working directory.
 pub fn data_dir() -> PathBuf {
-    let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    dir
+    if let Some(dir) = std::env::var_os("HKM_CONSOLE_DATA_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
 }
 
 // ---------------------------------------------------------------------------
@@ -51,22 +56,12 @@ pub fn update_cell() -> &'static std::sync::Mutex<Option<UpdateResultMsg>> {
     UPDATE_CELL.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-/// Recovered `SCRightPanelControl.EncryptionPasswordSet_` rule: exactly eight
-/// uppercase hexadecimal characters, each drawn from 0..16 with `ToString("X")`.
+/// Generate an 8-character uppercase hexadecimal access code (0-9, A-F).
 pub fn random_password() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let state = std::collections::hash_map::RandomState::new();
+    let bytes = *uuid::Uuid::new_v4().as_bytes();
     let mut out = String::with_capacity(8);
-    for i in 0u32..8 {
-        let mut h = state.build_hasher();
-        h.write_u64(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0),
-        );
-        h.write_u32(i);
-        let v = (h.finish() % 16) as u32;
+    for b in bytes.iter().take(8) {
+        let v = (*b % 16) as u32;
         out.push(char::from_digit(v, 16).unwrap().to_ascii_uppercase());
     }
     out
@@ -120,19 +115,13 @@ pub enum ConnTab {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EncodingType {
-    /// Registry `EncodingType` 0 -> "UNKNOWN"
     Unknown,
-    /// Registry `EncodingType` 1 -> "RGB (Compression OFF)"
     RgbNoCompression,
-    /// Registry `EncodingType` 4 -> "Software"
     Software,
-    /// Registry `EncodingType` 5 -> "Hardware"
     Hardware,
 }
 
 impl EncodingType {
-    /// `SCClient.InfoGet` (0x0600003b @ 0x40473c): only 0, 1, 4 and 5 map to text;
-    /// any other registry value leaves the label empty.
     pub fn label(self) -> &'static str {
         match self {
             EncodingType::Unknown => "UNKNOWN",
@@ -141,27 +130,28 @@ impl EncodingType {
             EncodingType::Hardware => "Hardware",
         }
     }
+
+    pub fn from_label(s: &str) -> Self {
+        match s {
+            "UNKNOWN" => EncodingType::Unknown,
+            "RGB (Compression OFF)" => EncodingType::RgbNoCompression,
+            "Software" => EncodingType::Software,
+            _ => EncodingType::Hardware,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OsType {
-    /// `ClientOSType.Unknown = 0` -> shown as "HTML5".
     Unknown,
-    /// `ClientOSType.WindowsNative = 1` -> shown as "WindowsNative".
     Windows,
-    /// `ClientOSType.WindowsUWP = 2` -> shown as "WindowsUWP".
     WindowsUwp,
-    /// `ClientOSType.Android = 3`.
     Android,
-    /// `ClientOSType.iOS = 4`.
     Ios,
-    /// `ClientOSType.Undefined = 5` -> `InfoGet` leaves ClientType empty.
     Undefined,
 }
 
 impl OsType {
-    /// `SCClient.InfoGet` (0x0600003b @ 0x40473c): if `Undefined > os`, show
-    /// "HTML5" for Unknown, otherwise `os.ToString()`; Undefined and above -> "".
     pub fn label(self) -> &'static str {
         match self {
             OsType::Unknown => "HTML5",
@@ -170,6 +160,17 @@ impl OsType {
             OsType::Android => "Android",
             OsType::Ios => "iOS",
             OsType::Undefined => "",
+        }
+    }
+
+    pub fn enum_name(self) -> &'static str {
+        match self {
+            OsType::Unknown => "Unknown",
+            OsType::Windows => "WindowsNative",
+            OsType::WindowsUwp => "WindowsUWP",
+            OsType::Android => "Android",
+            OsType::Ios => "iOS",
+            OsType::Undefined => "Undefined",
         }
     }
 }
@@ -191,7 +192,6 @@ impl ConnType {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LicenseType {
-    /// Original `LicenseType.None` → shown as "FREE" when the client OS is WindowsNative.
     Free,
     NonCommercialBasic,
     NonCommercialAdvanced,
@@ -201,10 +201,6 @@ pub enum LicenseType {
 }
 
 impl LicenseType {
-    /// `SCClient.InfoGet` (0x0600003b @ 0x40473c):
-    /// FREE when `ClientOSType.WindowsNative >= ostype` (Unknown=0 or WindowsNative=1)
-    /// and `LicenseType.None >= license` (None=0); COMMERCIAL for BusinessAndroid (3),
-    /// BusinessWindowsUWP (4) and BusinessIOS (5); everything else NON-COMMERCIAL.
     pub fn label(self) -> &'static str {
         self.label_for(OsType::Windows)
     }
@@ -221,6 +217,29 @@ impl LicenseType {
             | LicenseType::BusinessIos => "COMMERCIAL",
         }
     }
+
+    pub fn enum_name(self) -> &'static str {
+        match self {
+            LicenseType::Free => "None",
+            LicenseType::NonCommercialBasic => "NonCommercialBasic",
+            LicenseType::NonCommercialAdvanced => "NonCommercialAdvanced",
+            LicenseType::BusinessAndroid => "BusinessAndroid",
+            LicenseType::BusinessWindowsUwp => "BusinessWindowsUWP",
+            LicenseType::BusinessIos => "BusinessIOS",
+        }
+    }
+
+    pub fn from_enum_name(s: &str) -> Self {
+        match s {
+            "None" => LicenseType::Free,
+            "NonCommercialBasic" => LicenseType::NonCommercialBasic,
+            "NonCommercialAdvanced" => LicenseType::NonCommercialAdvanced,
+            "BusinessAndroid" => LicenseType::BusinessAndroid,
+            "BusinessWindowsUWP" => LicenseType::BusinessWindowsUwp,
+            "BusinessIOS" => LicenseType::BusinessIos,
+            _ => LicenseType::Free,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -233,11 +252,6 @@ pub enum DisplayMode {
 }
 
 impl DisplayMode {
-    /// `CONST.MODE_*` labels (`Extension`, `Duplication`, `Wall mode`, `Detached`,
-    /// `Disconnected`). `SCClient.DisplayModeGet` (0x06000032 @ 0x40414c) builds the
-    /// displayed string itself: `"Extension" + (on_wall ? " (Wall mode)" : " mode")`,
-    /// the same for Duplication; Detached is `"Detached"`; an empty target/LUID or an
-    /// unconnected client with no detected desktop mode shows two spaces `"  "`.
     pub fn label(self) -> &'static str {
         match self {
             DisplayMode::DesktopExtension => "Extension",
@@ -275,6 +289,8 @@ pub struct Client {
     pub refresh: u32,
     pub ip: String,
     pub hostname: String,
+    pub remote_addr: String,
+    pub local_addr: String,
     pub target_id: String,
     pub adapter_luid: String,
     pub encoding: EncodingType,
@@ -287,14 +303,13 @@ pub struct Client {
     pub frames_per_sec: f32,
     pub latency_ms: f32,
 
-    // Video wall placement and per-client settings
+    // Video wall placement and per-client display configuration.
     pub wall: Option<u32>,
-    pub x: f32,
-    pub y: f32,
-    pub rotation: f32,
-    pub disp_w: u32,
-    pub disp_h: u32,
-    pub display_fps: u32,
+    pub x: i32,
+    pub y: i32,
+    pub rotation: i32,
+    pub disp_w: i32,
+    pub disp_h: i32,
     pub contrast: i32,
     pub brightness: i32,
     pub quality: i32,
@@ -330,8 +345,6 @@ impl Wall {
             index,
             width: DEFAULT_WALL_WIDTH,
             height: DEFAULT_WALL_HEIGHT,
-            // `WallSettingsUpdate` selects index 0 when no FPS value is stored;
-            // `CbWallFPS_SelectionChanged` saves index 0 as 60 fps (else 30 fps).
             fps: DEFAULT_WALL_FPS,
         }
     }
@@ -364,10 +377,6 @@ impl NetworkAdapter {
                 }
             })
             .collect()
-    }
-
-    pub fn demo_list() -> Vec<Self> {
-        NetworkAdapter::real_list()
     }
 }
 
@@ -408,9 +417,9 @@ impl ClientEdit {
         Self {
             client_id: c.id.clone(),
             wall_index: c.wall.map(|w| w.to_string()).unwrap_or_default(),
-            x: format_num(c.x),
-            y: format_num(c.y),
-            rot: format_num(c.rotation),
+            x: c.x.to_string(),
+            y: c.y.to_string(),
+            rot: c.rotation.to_string(),
             w: c.disp_w.to_string(),
             h: c.disp_h.to_string(),
             wall_hint: None,
@@ -455,6 +464,43 @@ impl DiagProgress {
     }
 }
 
+/// Interface or mode toggles that apply after a brief 5-second transition.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SwitchKind {
+    Lan,
+    AndroidUsb,
+    IosUsb,
+    VideoWall,
+}
+
+impl SwitchKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            SwitchKind::Lan => "Local Area Network",
+            SwitchKind::AndroidUsb => "Android USB cable",
+            SwitchKind::IosUsb => "iOS USB cable",
+            SwitchKind::VideoWall => "Video Wall Mode",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SwitchProgress {
+    pub kind: SwitchKind,
+    pub started: Instant,
+    pub target: bool,
+}
+
+impl SwitchProgress {
+    pub fn fraction(&self) -> f32 {
+        let e = self.started.elapsed().as_secs_f32();
+        (e / SWITCH_DURATION.as_secs_f32()).clamp(0.0, 1.0)
+    }
+    pub fn remaining_secs(&self) -> f32 {
+        (SWITCH_DURATION.as_secs_f32() - self.started.elapsed().as_secs_f32()).max(0.0)
+    }
+}
+
 #[derive(Clone)]
 pub struct Notice {
     pub text: String,
@@ -486,12 +532,8 @@ impl Notice {
     }
 }
 
-pub fn format_num(v: f32) -> String {
-    if (v.fract()).abs() < 0.0001 {
-        format!("{}", v as i64)
-    } else {
-        format!("{:.1}", v)
-    }
+pub fn format_num(v: i32) -> String {
+    v.to_string()
 }
 
 pub fn format_bits(bps: u64) -> String {
@@ -528,6 +570,8 @@ fn base_client(
         refresh: 60,
         ip: ip.to_string(),
         hostname: hostname.to_string(),
+        remote_addr: String::new(),
+        local_addr: String::new(),
         target_id: String::new(),
         adapter_luid: "0x00000000:0x00012A3B".to_string(),
         encoding: EncodingType::Hardware,
@@ -536,37 +580,24 @@ fn base_client(
         connect_start: "09:41:18".to_string(),
         connect_stop: "--".to_string(),
         disconnect_reason: "Disconnected properly".to_string(),
-        bits_per_sec: 20_000_000,
-        frames_per_sec: 60.0,
-        latency_ms: 3.5,
+        bits_per_sec: 0,
+        frames_per_sec: 0.0,
+        latency_ms: 0.0,
         wall: None,
-        x: 0.0,
-        y: 0.0,
-        rotation: 0.0,
-        disp_w: width,
-        disp_h: height,
-        display_fps: 60,
+        x: 0,
+        y: 0,
+        rotation: 0,
+        disp_w: width as i32,
+        disp_h: height as i32,
         contrast: 0,
         brightness: 0,
-        // `SCRightPanelVideowall.xaml` starts the slider at 70, but
-        // `SCVideowallManager.SettingsPerClientUpdate` (0x06000184 @ 0x4128d0) sets
-        // Value = 0.0 when the registry has no CompressionQuality; the Slider's
-        // Minimum=1 coerces that to 1.
         quality: 1,
         flipped: false,
         distribution: 0,
     }
 }
 
-pub fn demo_clients() -> Vec<Client> {
-    // No mock data: return an empty client list. Real clients are loaded from
-    // the SQLite client registry (populated by actual viewer sessions).
-    Vec::new()
-}
-
 pub fn demo_walls() -> BTreeMap<u32, Wall> {
-    // `SCTreeViewManager.PrivateVideowallConnectionUpdate` auto-creates the creative
-    // walls "Wall0" and "Wall1" when no wall exists.
     let mut walls = BTreeMap::new();
     walls.insert(0, Wall::new(0));
     walls.insert(1, Wall::new(1));
@@ -581,14 +612,15 @@ pub struct State {
     pub server_on: bool,
     pub server_pending: Option<bool>,
     pub switching_until: Option<Instant>,
+    /// 5-second progress followed by a server restart for LAN / USB / Video Wall toggles.
+    pub switch_progress: Option<SwitchProgress>,
     pub auto_start: bool,
     pub encryption_enabled: bool,
     pub password: String,
     pub loss_delay_ms: i64,
     pub loss_delay_input: String,
     pub loss_delay_hint: Option<String>,
-    /// Connection close delay stored in seconds. Mirrors `SCSettings.ConnectionCloseDelayGet` /
-    /// `TbConnectionCloseDelay_KeyDown`: the registry holds raw seconds; -1 stays -1 for infinite.
+    /// Connection close delay in seconds (-1 = infinite).
     pub close_delay_s: i64,
     pub close_delay_input: String,
     pub close_delay_hint: Option<String>,
@@ -608,12 +640,12 @@ pub struct State {
     pub sort_asc: bool,
     pub client_edit: Option<ClientEdit>,
     pub assign_dialog: Option<AssignDialog>,
+    pub session_history: Vec<crate::db::ClientHistory>,
 
     // Video wall
     pub videowall_enabled: bool,
     pub walls: BTreeMap<u32, Wall>,
     pub selected_wall: Option<u32>,
-    pub show_preview: bool,
     pub wall_edit: Option<WallEdit>,
 
     // Diagnostics
@@ -622,6 +654,15 @@ pub struct State {
     pub debugview_available: bool,
     pub diag_message: Option<(String, bool)>,
     pub troubleshoot_results: Option<Vec<TroubleshootResult>>,
+    pub incompatible_flags: [bool; 7],
+
+    // Pending DB sync queues (flushed by ConsoleApp)
+    pub pending_deleted_ids: Vec<String>,
+    pub pending_session_bumps: Vec<String>,
+    pub pending_history: Vec<(String, String, String, Option<String>, String)>,
+    pub pending_clear_all: bool,
+    pub pending_clear_walls: bool,
+    pub db_error: Option<String>,
 
     // First-run guided tour
     pub tour_active: bool,
@@ -648,6 +689,11 @@ pub struct State {
 
 impl State {
     pub fn new() -> Self {
+        let db = crate::db::Db::open(&crate::model::data_dir()).ok();
+        Self::new_with_db(db.as_ref())
+    }
+
+    pub fn new_with_db(db: Option<&crate::db::Db>) -> Self {
         let mut expanded = HashSet::new();
         expanded.insert(NavGroup::Comm);
         expanded.insert(NavGroup::Conn);
@@ -659,6 +705,7 @@ impl State {
             server_on: true,
             server_pending: None,
             switching_until: None,
+            switch_progress: None,
             auto_start: true,
             encryption_enabled: false,
             password: random_password(),
@@ -670,7 +717,6 @@ impl State {
             close_delay_hint: None,
             control_message: None,
             lan_enabled: true,
-            // Missing registry values return false in SCSettings for both USB cable channels.
             usb_android_enabled: false,
             usb_ios_enabled: false,
             adapters: NetworkAdapter::real_list(),
@@ -681,23 +727,33 @@ impl State {
             sort_asc: true,
             client_edit: None,
             assign_dialog: None,
-            videowall_enabled: true,
+            session_history: Vec::new(),
+            videowall_enabled: false,
             walls: demo_walls(),
             selected_wall: Some(0),
-            show_preview: true,
             wall_edit: None,
             diagnostic_on: false,
             diag_progress: None,
             debugview_available: true,
             diag_message: None,
             troubleshoot_results: None,
+            incompatible_flags: [false; 7],
+            pending_deleted_ids: Vec::new(),
+            pending_session_bumps: Vec::new(),
+            pending_history: Vec::new(),
+            pending_clear_all: false,
+            pending_clear_walls: false,
+            db_error: None,
             tour_active: false,
             tour_step: 0,
             tour_done: false,
             server_link_error: None,
             confirm: None,
             notice: None,
-            update_url: "https://example.invalid/spacedeskPublicVersion.txt".to_string(),
+            update_url: std::env::var("HKM_UPDATE_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| crate::backend::DEFAULT_UPDATE_URL.to_string()),
             update_checked: false,
             update_available: false,
             update_version: String::new(),
@@ -705,7 +761,9 @@ impl State {
             update_checking: false,
             update_error: None,
         };
-        s.load_persisted();
+        if let Some(d) = db {
+            s.load_from_db(d);
+        }
         // First launch shows the guided tour; it can be replayed from the footer.
         s.tour_active = !s.tour_done;
         s
@@ -713,36 +771,33 @@ impl State {
 
     /// Load settings, walls and the client registry from SQLite so the UI
     /// always reflects what the backend and viewer sessions have stored.
-    pub fn load_persisted(&mut self) {
-        if let Ok(mut db) = crate::db::Db::open(&crate::model::data_dir()) {
-            // Settings
-            self.server_on = db.setting_get("server_on", "1") == "1";
-            self.auto_start = db.setting_get("auto_start", "1") == "1";
-            self.encryption_enabled = db.setting_get("encryption_enabled", "0") == "1";
-            if self.encryption_enabled {
-                let saved = db.setting_get("password", "");
-                if !saved.is_empty() {
-                    self.password = saved;
-                }
-            }
-            self.loss_delay_ms = db
-                .setting_get("loss_delay_ms", &DEFAULT_LOSS_DELAY_MS.to_string())
-                .parse()
-                .unwrap_or(DEFAULT_LOSS_DELAY_MS);
-            self.loss_delay_input = (self.loss_delay_ms / 1000).to_string();
-            self.close_delay_s = db
-                .setting_get("close_delay_s", &DEFAULT_CLOSE_DELAY_S.to_string())
-                .parse()
-                .unwrap_or(DEFAULT_CLOSE_DELAY_S);
-            self.close_delay_input = self.close_delay_s.to_string();
-            self.lan_enabled = db.setting_get("lan_enabled", "1") == "1";
-            self.usb_android_enabled = db.setting_get("usb_android_enabled", "0") == "1";
-            self.usb_ios_enabled = db.setting_get("usb_ios_enabled", "0") == "1";
-            self.videowall_enabled = db.setting_get("videowall_enabled", "1") == "1";
-            self.tour_done = db.setting_get("tour_done", "0") == "1";
+    pub fn load_from_db(&mut self, db: &crate::db::Db) {
+        // Settings
+        self.server_on = db.setting_get("server_on", "1") == "1";
+        self.auto_start = db.setting_get("auto_start", "1") == "1";
+        self.encryption_enabled = db.setting_get("encryption_enabled", "0") == "1";
+        let saved_pw = db.setting_get("password", "");
+        if !saved_pw.is_empty() {
+            self.password = saved_pw;
+        }
+        self.loss_delay_ms = db
+            .setting_get("loss_delay_ms", &DEFAULT_LOSS_DELAY_MS.to_string())
+            .parse()
+            .unwrap_or(DEFAULT_LOSS_DELAY_MS);
+        self.loss_delay_input = seconds_from_ms(self.loss_delay_ms);
+        self.close_delay_s = db
+            .setting_get("close_delay_s", &DEFAULT_CLOSE_DELAY_S.to_string())
+            .parse()
+            .unwrap_or(DEFAULT_CLOSE_DELAY_S);
+        self.close_delay_input = self.close_delay_s.to_string();
+        self.lan_enabled = db.setting_get("lan_enabled", "1") == "1";
+        self.usb_android_enabled = db.setting_get("usb_android_enabled", "0") == "1";
+        self.usb_ios_enabled = db.setting_get("usb_ios_enabled", "0") == "1";
+        self.videowall_enabled = db.setting_get("videowall_enabled", "0") == "1";
+        self.tour_done = db.setting_get("tour_done", "0") == "1";
 
-            // Walls
-            let walls = db.walls_load();
+        // Walls
+        if let Ok(walls) = db.walls_load() {
             if !walls.is_empty() {
                 self.walls.clear();
                 for (idx, w, h, f) in walls {
@@ -758,13 +813,14 @@ impl State {
                 }
                 self.selected_wall = self.walls.keys().next().copied();
             }
+        }
 
-            // Client registry (real viewer sessions)
-            let rows = db.clients_load();
+        // Client registry (real viewer sessions). Always start as disconnected on boot.
+        if let Ok(rows) = db.clients_load() {
             if !rows.is_empty() {
                 self.clients.clear();
-                for (id, description, os, conn, mode, connected, width, height, wall, first_seen, last_seen, _sessions) in rows {
-                    let os = match os.as_str() {
+                for row in rows {
+                    let os = match row.os.as_str() {
                         "Android" => OsType::Android,
                         "iOS" => OsType::Ios,
                         "WindowsUWP" => OsType::WindowsUwp,
@@ -772,41 +828,79 @@ impl State {
                         "Undefined" => OsType::Undefined,
                         _ => OsType::Windows,
                     };
-                    let conn = if conn == "USB" {
+                    let conn = if row.connection == "USB" {
                         ConnType::Usb
                     } else {
                         ConnType::Network
                     };
-                    let mode = match mode.as_str() {
+                    let mode = match row.display_mode.as_str() {
                         "Duplication" => DisplayMode::DesktopDuplication,
                         "Wall mode" => DisplayMode::VideoWall,
                         "Detached" => DisplayMode::Detached,
                         "Disconnected" => DisplayMode::Disconnected,
                         _ => DisplayMode::DesktopExtension,
                     };
-                    let license = match (os, conn) {
-                        (OsType::Unknown | OsType::Windows, _) => LicenseType::Free,
-                        (OsType::Android, ConnType::Usb) => LicenseType::BusinessAndroid,
-                        (OsType::Ios, ConnType::Usb) => LicenseType::BusinessIos,
-                        _ => LicenseType::NonCommercialAdvanced,
+                    let license = if !row.license.is_empty() {
+                        LicenseType::from_enum_name(&row.license)
+                    } else {
+                        match (os, conn) {
+                            (OsType::Unknown | OsType::Windows, _) => LicenseType::Free,
+                            (OsType::Android, ConnType::Usb) => LicenseType::BusinessAndroid,
+                            (OsType::Ios, ConnType::Usb) => LicenseType::BusinessIos,
+                            _ => LicenseType::NonCommercialAdvanced,
+                        }
+                    };
+                    let ip = if !row.ip.is_empty() {
+                        row.ip
+                    } else if conn == ConnType::Usb {
+                        "USB".to_string()
+                    } else {
+                        "127.0.0.1".to_string()
+                    };
+                    let hostname = if !row.hostname.is_empty() {
+                        row.hostname
+                    } else {
+                        row.description.clone()
                     };
                     let mut c = base_client(
-                        &id,
-                        &description,
+                        &row.client_id,
+                        &row.description,
                         os,
                         conn,
                         license,
                         mode,
-                        width.max(1),
-                        height.max(1),
-                        if conn == ConnType::Usb { "USB" } else { "192.168.1.10" },
-                        &description,
+                        row.width.max(1),
+                        row.height.max(1),
+                        &ip,
+                        &hostname,
                     );
-                    c.connected = connected;
-                    c.wall = wall.filter(|w| *w >= 0).map(|w| w as u32);
-                    c.connect_date = first_seen.clone();
-                    c.connect_start = first_seen.clone();
-                    c.connect_stop = last_seen.clone();
+                    c.connected = false;
+                    c.encoding = if row.encoding.is_empty() {
+                        EncodingType::Hardware
+                    } else {
+                        EncodingType::from_label(&row.encoding)
+                    };
+                    c.target_id = row.target_id;
+                    if !row.adapter_luid.is_empty() {
+                        c.adapter_luid = row.adapter_luid;
+                    }
+                    c.wall = row.wall_index.filter(|w| *w >= 0).map(|w| w as u32);
+                    c.x = row.x;
+                    c.y = row.y;
+                    c.rotation = row.rotation;
+                    c.disp_w = if row.disp_w != 0 { row.disp_w } else { c.width as i32 };
+                    c.disp_h = if row.disp_h != 0 { row.disp_h } else { c.height as i32 };
+                    c.contrast = row.contrast.clamp(-100, 100);
+                    c.brightness = row.brightness.clamp(-100, 100);
+                    c.quality = row.quality.clamp(1, 100);
+                    c.flipped = row.flipped;
+                    c.distribution = row.distribution;
+                    if !row.disconnect_reason.is_empty() {
+                        c.disconnect_reason = row.disconnect_reason;
+                    }
+                    c.connect_date = row.first_seen.clone();
+                    c.connect_start = row.first_seen;
+                    c.connect_stop = row.last_seen;
                     self.clients.push(c);
                 }
                 if let Some(first) = self.clients.first() {
@@ -814,34 +908,142 @@ impl State {
                 }
             }
         }
+
+        if let Ok(hist) = db.history_all() {
+            self.session_history = hist;
+        }
     }
 
-    /// Persist settings + walls + clients to SQLite (called on changes).
-    pub fn save_persisted(&mut self) {
-        if let Ok(mut db) = crate::db::Db::open(&crate::model::data_dir()) {
-            let _ = db.setting_set("server_on", &if self.server_on { "1" } else { "0" });
-            let _ = db.setting_set("auto_start", &if self.auto_start { "1" } else { "0" });
-            let _ = db.setting_set("encryption_enabled", &if self.encryption_enabled { "1" } else { "0" });
-            if self.encryption_enabled {
-                let _ = db.setting_set("password", &self.password);
-            }
-            let _ = db.setting_set("loss_delay_ms", &self.loss_delay_ms.to_string());
-            let _ = db.setting_set("close_delay_s", &self.close_delay_s.to_string());
-            let _ = db.setting_set("lan_enabled", &if self.lan_enabled { "1" } else { "0" });
-            let _ = db.setting_set("usb_android_enabled", &if self.usb_android_enabled { "1" } else { "0" });
-            let _ = db.setting_set("usb_ios_enabled", &if self.usb_ios_enabled { "1" } else { "0" });
-            let _ = db.setting_set("videowall_enabled", &if self.videowall_enabled { "1" } else { "0" });
-            let _ = db.setting_set("tour_done", &if self.tour_done { "1" } else { "0" });
-            let _ = db.setting_set("server_name", &crate::backend::hostname());
-            let _ = db.setting_set("server_ip", &crate::backend::primary_ipv4());
-            for w in self.walls.values() {
-                let _ = db.wall_upsert(w.index as i64, w.width as i64, w.height as i64, w.fps as i64);
-            }
-            let now = now_stamp();
-            for c in &self.clients {
-                let _ = db.client_upsert(c, &now);
-            }
+    /// Snapshot string of all persisted state (settings + walls + client configs + pending DB ops).
+    pub fn persisted_fingerprint(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(512);
+        let _ = write!(
+            out,
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.server_on as u8,
+            self.auto_start as u8,
+            self.encryption_enabled as u8,
+            self.password,
+            self.loss_delay_ms,
+            self.close_delay_s,
+            self.lan_enabled as u8,
+            self.usb_android_enabled as u8,
+            self.usb_ios_enabled as u8,
+            self.videowall_enabled as u8,
+            self.tour_done as u8,
+        );
+        for w in self.walls.values() {
+            let _ = write!(out, ";w{}:{}x{}@{}", w.index, w.width, w.height, w.fps);
         }
+        for c in &self.clients {
+            let _ = write!(
+                out,
+                ";c{}:{}:{}:{}:{}:{:?}:{},{},{},{},{}:{},{},{},{},{}",
+                c.id,
+                c.connected as u8,
+                c.width,
+                c.height,
+                c.ip,
+                c.wall,
+                c.x,
+                c.y,
+                c.rotation,
+                c.disp_w,
+                c.disp_h,
+                c.contrast,
+                c.brightness,
+                c.quality,
+                c.flipped as u8,
+                c.distribution,
+            );
+        }
+        if self.pending_clear_all
+            || self.pending_clear_walls
+            || !self.pending_deleted_ids.is_empty()
+            || !self.pending_session_bumps.is_empty()
+            || !self.pending_history.is_empty()
+        {
+            let _ = write!(
+                out,
+                ";p:{}:{}:{}:{}:{}",
+                self.pending_clear_all as u8,
+                self.pending_clear_walls as u8,
+                self.pending_deleted_ids.len(),
+                self.pending_session_bumps.len(),
+                self.pending_history.len(),
+            );
+        }
+        out
+    }
+
+    /// Flush settings, walls, clients, deletions and session history to SQLite.
+    pub fn flush_to_db(&mut self, db: &mut crate::db::Db) -> Result<(), String> {
+        if self.pending_clear_all {
+            db.clear_settings()?;
+            db.walls_clear()?;
+            db.clients_clear()?;
+            self.session_history.clear();
+            self.pending_clear_all = false;
+            self.pending_clear_walls = false;
+            self.pending_deleted_ids.clear();
+        }
+        if self.pending_clear_walls {
+            db.walls_clear()?;
+            self.pending_clear_walls = false;
+        }
+        if !self.pending_deleted_ids.is_empty() {
+            let ids = std::mem::take(&mut self.pending_deleted_ids);
+            db.clients_delete(&ids)?;
+        }
+
+        db.setting_set("server_on", if self.server_on { "1" } else { "0" })?;
+        db.setting_set("auto_start", if self.auto_start { "1" } else { "0" })?;
+        db.setting_set(
+            "encryption_enabled",
+            if self.encryption_enabled { "1" } else { "0" },
+        )?;
+        db.setting_set("password", &self.password)?;
+        db.setting_set("loss_delay_ms", &self.loss_delay_ms.to_string())?;
+        db.setting_set("close_delay_s", &self.close_delay_s.to_string())?;
+        db.setting_set("lan_enabled", if self.lan_enabled { "1" } else { "0" })?;
+        db.setting_set(
+            "usb_android_enabled",
+            if self.usb_android_enabled { "1" } else { "0" },
+        )?;
+        db.setting_set(
+            "usb_ios_enabled",
+            if self.usb_ios_enabled { "1" } else { "0" },
+        )?;
+        db.setting_set(
+            "videowall_enabled",
+            if self.videowall_enabled { "1" } else { "0" },
+        )?;
+        db.setting_set("tour_done", if self.tour_done { "1" } else { "0" })?;
+        db.setting_set("server_name", &crate::backend::hostname())?;
+        db.setting_set("server_ip", &crate::backend::primary_ipv4())?;
+
+        for w in self.walls.values() {
+            db.wall_upsert(w.index as i64, w.width as i64, w.height as i64, w.fps as i64)?;
+        }
+        let now = now_stamp();
+        let bumps = std::mem::take(&mut self.pending_session_bumps);
+        for c in &self.clients {
+            let bump = bumps.iter().any(|id| id == &c.id);
+            db.client_upsert(c, &now, bump)?;
+        }
+        let history = std::mem::take(&mut self.pending_history);
+        for (cid, desc, start, stop, reason) in history {
+            db.history_push(&cid, &desc, &start, stop.as_deref(), &reason)?;
+        }
+        if !bumps.is_empty() || self.session_history.is_empty() {
+            if let Ok(hist) = db.history_all() {
+                self.session_history = hist;
+            }
+        } else if let Ok(hist) = db.history_all() {
+            self.session_history = hist;
+        }
+        Ok(())
     }
 
     // ---------- Server state ----------
@@ -850,32 +1052,50 @@ impl State {
         self.server_on && c.connected
     }
 
-    /// `SCSettings.IsVideowallEnabled` also requires the server to be running.
     pub fn effective_videowall_enabled(&self) -> bool {
         self.server_on && self.videowall_enabled
     }
 
-    /// Server running indicator (the footer's fifth light).
     pub fn effective_server_running(&self) -> bool {
         self.server_on && !self.is_switching()
     }
 
-    /// `SCSettings.IsAndroidUsbCableEnabled` requires value "1" and server running.
     pub fn effective_usb_android_enabled(&self) -> bool {
         self.server_on && self.usb_android_enabled
     }
 
-    /// `SCSettings.IsIosUsbCableEnabled` requires value "1" and server running.
     pub fn effective_usb_ios_enabled(&self) -> bool {
         self.server_on && self.usb_ios_enabled
     }
 
-    /// `SCSettings.ConnectionLossDelayGet`: stored ms, returned seconds; -1 stays -1.
     pub fn loss_delay_s(&self) -> i64 {
         if self.loss_delay_ms < 0 {
             -1
         } else {
             self.loss_delay_ms / 1000
+        }
+    }
+
+    pub fn total_bitrate_bps(&self) -> u64 {
+        if !self.server_on {
+            return 0;
+        }
+        self.clients
+            .iter()
+            .filter(|c| c.connected)
+            .map(|c| c.bits_per_sec)
+            .sum()
+    }
+
+    pub fn avg_fps(&self) -> f32 {
+        if !self.server_on {
+            return 0.0;
+        }
+        let active: Vec<&Client> = self.clients.iter().filter(|c| c.connected).collect();
+        if active.is_empty() {
+            0.0
+        } else {
+            active.iter().map(|c| c.frames_per_sec).sum::<f32>() / active.len() as f32
         }
     }
 
@@ -919,62 +1139,107 @@ impl State {
         });
     }
 
-    /// Called by the UI each frame: merge live viewer sessions (from the TCP
-    /// server) into the client list so the Connections page shows reality.
+    /// Called by the UI each frame: merge live viewer sessions and drain
+    /// disconnect events from the TCP server.
     pub fn sync_viewer_sessions(&mut self, shared: &crate::backend::ServerShared) {
-        let viewers: Vec<crate::backend::ViewerSession> = {
-            let s = shared.inner.lock().unwrap();
-            s.viewers.values().cloned().collect()
+        let (viewers, disconnected): (
+            Vec<crate::backend::ViewerSession>,
+            Vec<crate::backend::DisconnectedEvent>,
+        ) = {
+            let mut s = shared.inner.lock().unwrap();
+            let v = s.viewers.values().cloned().collect();
+            let d = std::mem::take(&mut s.disconnected);
+            (v, d)
         };
+
+        for evt in disconnected {
+            if let Some(c) = self.clients.iter_mut().find(|c| c.id == evt.client_id) {
+                c.connected = false;
+                c.remote_addr.clear();
+                c.local_addr.clear();
+                c.bits_per_sec = 0;
+                c.frames_per_sec = 0.0;
+                c.connect_stop = evt.disconnected_at.clone();
+                c.disconnect_reason = evt.reason.clone();
+            }
+            self.pending_history.push((
+                evt.client_id,
+                evt.description,
+                evt.connected_at,
+                Some(evt.disconnected_at),
+                evt.reason,
+            ));
+        }
+
         for v in &viewers {
-            let exists = self.clients.iter().any(|c| c.id == v.client_id);
-            if !exists {
+            let os = if v.os.eq_ignore_ascii_case("Android") {
+                OsType::Android
+            } else if v.os.eq_ignore_ascii_case("iOS") {
+                OsType::Ios
+            } else if v.os.eq_ignore_ascii_case("WindowsUWP") {
+                OsType::WindowsUwp
+            } else if v.os.eq_ignore_ascii_case("HTML5") || v.os.eq_ignore_ascii_case("Unknown") {
+                OsType::Unknown
+            } else {
+                OsType::Windows
+            };
+
+            if let Some(c) = self.clients.iter_mut().find(|c| c.id == v.client_id) {
+                let was_connected = c.connected;
+                c.connected = true;
+                c.ip = v.ip.clone();
+                c.description = v.description.clone();
+                c.hostname = v.description.clone();
+                c.remote_addr = v.remote_addr.clone();
+                c.local_addr = v.local_addr.clone();
+                if v.width > 0 && v.height > 0 {
+                    c.width = v.width;
+                    c.height = v.height;
+                }
+                if !was_connected {
+                    c.connect_start = v.connected_at.clone();
+                    c.connect_stop = "--".to_string();
+                    self.pending_session_bumps.push(v.client_id.clone());
+                }
+                c.latency_ms = v.latency_ms;
+                c.bits_per_sec = v.bits_per_sec;
+                c.frames_per_sec = v.fps;
+            } else {
                 let mut c = base_client(
                     &v.client_id,
                     &v.description,
-                    if v.os.eq_ignore_ascii_case("Android") {
-                        OsType::Android
-                    } else if v.os.eq_ignore_ascii_case("iOS") {
-                        OsType::Ios
-                    } else if v.os.eq_ignore_ascii_case("WindowsUWP") {
-                        OsType::WindowsUwp
-                    } else if v.os.eq_ignore_ascii_case("HTML5")
-                        || v.os.eq_ignore_ascii_case("Unknown")
-                    {
-                        OsType::Unknown
-                    } else {
-                        OsType::Windows
-                    },
+                    os,
                     ConnType::Network,
                     LicenseType::Free,
                     DisplayMode::DesktopExtension,
-                    1280,
-                    720,
+                    v.width.max(1280),
+                    v.height.max(720),
                     &v.ip,
                     &v.description,
                 );
                 c.connected = true;
+                c.remote_addr = v.remote_addr.clone();
+                c.local_addr = v.local_addr.clone();
                 c.connect_date = today_stamp();
                 c.connect_start = v.connected_at.clone();
-                c.bits_per_sec = v.bytes.saturating_mul(8) as u64;
+                c.bits_per_sec = v.bits_per_sec;
                 c.latency_ms = v.latency_ms;
-                c.frames_per_sec = 30.0;
+                c.frames_per_sec = v.fps;
+                self.pending_session_bumps.push(v.client_id.clone());
                 self.clients.push(c);
-            } else {
-                if let Some(c) = self.clients.iter_mut().find(|c| c.id == v.client_id) {
-                    c.connected = true;
-                    c.latency_ms = v.latency_ms;
-                    c.bits_per_sec = v.bytes.saturating_mul(8) as u64;
-                    c.frames_per_sec = 30.0;
-                }
             }
         }
-        // Mark viewers that disappeared (last_seen > 15s ago) as disconnected.
+
+        // Safety fallback: any client still marked connected without an active session.
         for c in self.clients.iter_mut() {
-            if c.connected {
-                let alive = viewers.iter().any(|v| v.client_id == c.id);
-                if !alive {
-                    c.connected = false;
+            if c.connected && !viewers.iter().any(|v| v.client_id == c.id) {
+                c.connected = false;
+                c.remote_addr.clear();
+                c.local_addr.clear();
+                c.bits_per_sec = 0;
+                c.frames_per_sec = 0.0;
+                if c.connect_stop == "--" {
+                    c.connect_stop = now_stamp();
                 }
             }
         }
@@ -1000,28 +1265,52 @@ impl State {
     }
 
     pub fn generate_password(&mut self) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x9E37_79B9_7F4A_7C15);
-        let mut seed = now ^ 0xA5A5_5A5A_1234_5678;
-        if seed == 0 {
-            seed = 0x1234_5678_9ABC_DEF0;
-        }
-        let mut out = String::with_capacity(8);
-        for _ in 0..8 {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            let v = (seed % 16) as u32;
-            out.push(char::from_digit(v, 16).unwrap().to_ascii_uppercase());
-        }
-        self.password = out;
+        self.password = random_password();
         self.control_message = Some("New 8-character encryption password generated.".to_string());
     }
 
-    /// Applies the connection loss delay input following the original rule:
-    /// -1 = infinite, >= 0 = seconds, anything invalid or <= -2 falls back to current.
+    /// Starts the 5-second channel transition timer for LAN / Android USB / iOS USB toggles.
+    pub fn request_interface_toggle(&mut self, kind: SwitchKind) {
+        if !self.server_on || self.is_switching() || self.switch_progress.is_some() {
+            return;
+        }
+        let target = match kind {
+            SwitchKind::Lan => {
+                self.lan_enabled = !self.lan_enabled;
+                self.lan_enabled
+            }
+            SwitchKind::AndroidUsb => {
+                self.usb_android_enabled = !self.usb_android_enabled;
+                self.usb_android_enabled
+            }
+            SwitchKind::IosUsb => {
+                self.usb_ios_enabled = !self.usb_ios_enabled;
+                self.usb_ios_enabled
+            }
+            SwitchKind::VideoWall => self.videowall_enabled,
+        };
+        self.switch_progress = Some(SwitchProgress {
+            kind,
+            started: Instant::now(),
+            target,
+        });
+    }
+
+    /// Toggle Video Wall Mode with a 5-second transition before restarting sharing.
+    pub fn request_wall_toggle(&mut self) {
+        if !self.server_on || self.is_switching() || self.switch_progress.is_some() {
+            return;
+        }
+        self.videowall_enabled = !self.videowall_enabled;
+        let target = self.videowall_enabled;
+        self.switch_progress = Some(SwitchProgress {
+            kind: SwitchKind::VideoWall,
+            started: Instant::now(),
+            target,
+        });
+    }
+
+    /// Applies the connection loss delay input (-1 = infinite, >= 0 = seconds).
     pub fn apply_loss_delay(&mut self) {
         let current = self.loss_delay_ms;
         match self.loss_delay_input.trim().parse::<i64>() {
@@ -1122,7 +1411,7 @@ impl State {
                 "connection_close_delay_s": self.close_delay_s
             },
             "interfaces": {
-                "tcp_port": TCP_PORT,
+                "tcp_port": active_tcp_port(),
                 "lan_enabled": self.lan_enabled,
                 "usb_android_enabled": self.usb_android_enabled,
                 "usb_ios_enabled": self.usb_ios_enabled
@@ -1132,8 +1421,8 @@ impl State {
             "clients": clients
         });
         let text = serde_json::to_string_pretty(&json).unwrap_or_else(|_| "{}".to_string());
-        let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
-        let path = cwd.join("display-console-settings.json");
+        let cwd = data_dir();
+        let path = cwd.join("hkm-display-console-settings.json");
         match std::fs::write(&path, text) {
             Ok(_) => {
                 self.control_message = Some(format!("Export file location: {}", path.display()));
@@ -1150,15 +1439,20 @@ impl State {
     }
 
     pub fn clear_console_settings(&mut self) {
+        let was_running = self.server_on;
+        let any_enabled = self.encryption_enabled
+            || self.lan_enabled
+            || self.usb_android_enabled
+            || self.usb_ios_enabled
+            || self.videowall_enabled;
         self.clients.clear();
         self.walls.clear();
-        self.server_on = true;
+        self.server_on = was_running;
         self.server_pending = None;
         self.switching_until = None;
+        self.switch_progress = None;
         self.auto_start = true;
         self.encryption_enabled = false;
-        // `SCRightPanelControl.Load` calls EncryptionPasswordSet_ when the registry
-        // password is missing: a freshly generated 8-character uppercase hex code.
         self.password = random_password();
         self.loss_delay_ms = DEFAULT_LOSS_DELAY_MS;
         self.loss_delay_input = "45".to_string();
@@ -1166,15 +1460,12 @@ impl State {
         self.close_delay_s = DEFAULT_CLOSE_DELAY_S;
         self.close_delay_input = "0".to_string();
         self.close_delay_hint = None;
-        // SCSettings.Clear deletes these registry values: missing => LAN ON (true),
-        // Android USB OFF, iOS USB OFF and VideoWall OFF.
         self.lan_enabled = true;
         self.usb_android_enabled = false;
         self.usb_ios_enabled = false;
         self.videowall_enabled = false;
         self.selected_client = None;
         self.client_edit = None;
-        // The tree recreates the default creative walls Wall0/Wall1 when none exist.
         self.walls = demo_walls();
         self.selected_wall = Some(0);
         self.wall_edit = None;
@@ -1186,11 +1477,10 @@ impl State {
         self.tour_done = false;
         self.tour_active = false;
         self.tour_step = 0;
-        // Clear the database too so no stale history remains.
-        if let Ok(mut db) = crate::db::Db::open(&crate::model::data_dir()) {
-            let _ = db.clear_settings();
-            let _ = db.walls_clear();
-            let _ = db.clients_clear();
+        self.incompatible_flags = [false; 7];
+        self.pending_clear_all = true;
+        if was_running && any_enabled {
+            self.restart_briefly();
         }
         self.control_message =
             Some("Console settings cleared. Settings, devices and walls reset.".to_string());
@@ -1202,21 +1492,18 @@ impl State {
     pub fn clear_display_settings(&mut self) {
         for c in &mut self.clients {
             c.wall = None;
-            c.x = 0.0;
-            c.y = 0.0;
-            c.rotation = 0.0;
-            c.disp_w = c.width;
-            c.disp_h = c.height;
+            c.x = 0;
+            c.y = 0;
+            c.rotation = 0;
+            c.disp_w = c.width as i32;
+            c.disp_h = c.height as i32;
         }
         self.walls.clear();
         self.walls.insert(0, Wall::new(0));
         self.selected_wall = Some(0);
         self.wall_edit = None;
         self.sync_client_edit();
-        if let Ok(mut db) = crate::db::Db::open(&crate::model::data_dir()) {
-            let _ = db.walls_clear();
-            let _ = db.wall_upsert(0, DEFAULT_WALL_WIDTH as i64, DEFAULT_WALL_HEIGHT as i64, DEFAULT_WALL_FPS as i64);
-        }
+        self.pending_clear_walls = true;
         self.notice = Some(Notice::ok(
             "Windows display settings reset. Wall assignments cleared.",
         ));
@@ -1243,15 +1530,7 @@ impl State {
         idxs.sort_by(|&a, &b| {
             let ca = &self.clients[a];
             let cb = &self.clients[b];
-            ca.x
-                .partial_cmp(&cb.x)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(
-                    ca.y
-                        .partial_cmp(&cb.y)
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                )
-                .then(ca.id.cmp(&cb.id))
+            ca.x.cmp(&cb.x).then(ca.y.cmp(&cb.y)).then(ca.id.cmp(&cb.id))
         });
         idxs
     }
@@ -1276,19 +1555,19 @@ impl State {
         if indices.is_empty() {
             return;
         }
-        let n = indices.len() as u32;
-        let wall_w = wall.width.max(1);
-        let wall_h = wall.height.max(1);
+        let n = indices.len() as i64;
+        let wall_w = wall.width.max(1) as i64;
+        let wall_h = wall.height.max(1) as i64;
         for (k, idx) in indices.into_iter().enumerate() {
-            let k = k as u32;
-            let x0 = (k * wall_w / n) as f32;
-            let x1 = ((k + 1) * wall_w / n) as f32;
+            let k = k as i64;
+            let x0 = (k * wall_w / n) as i32;
+            let x1 = ((k + 1) * wall_w / n) as i32;
             let c = &mut self.clients[idx];
             c.x = x0;
-            c.y = 0.0;
-            c.rotation = 0.0;
-            c.disp_w = ((x1 - x0).round() as u32).max(1);
-            c.disp_h = wall_h;
+            c.y = 0;
+            c.rotation = 0;
+            c.disp_w = (x1 - x0).max(1);
+            c.disp_h = wall_h as i32;
         }
     }
 
@@ -1320,11 +1599,11 @@ impl State {
             return;
         };
         let old = self.clients[ci].wall.take();
-        self.clients[ci].x = 0.0;
-        self.clients[ci].y = 0.0;
-        self.clients[ci].rotation = 0.0;
-        self.clients[ci].disp_w = self.clients[ci].width;
-        self.clients[ci].disp_h = self.clients[ci].height;
+        self.clients[ci].x = 0;
+        self.clients[ci].y = 0;
+        self.clients[ci].rotation = 0;
+        self.clients[ci].disp_w = self.clients[ci].width as i32;
+        self.clients[ci].disp_h = self.clients[ci].height as i32;
         if let Some(old) = old {
             self.relayout_wall(old);
         }
@@ -1347,6 +1626,11 @@ impl State {
         });
         for w in touched_walls {
             self.relayout_wall(w);
+        }
+        for id in ids {
+            if !self.pending_deleted_ids.contains(id) {
+                self.pending_deleted_ids.push(id.clone());
+            }
         }
         if let Some(sel) = &self.selected_client {
             if !self.clients.iter().any(|c| &c.id == sel) {
@@ -1372,8 +1656,6 @@ impl State {
             w.fps = if fps == 60 { 60 } else { 30 };
         }
     }
-
-    pub fn sort_wall_clients_manual(&mut self, _wall_index: u32) {}
 
     pub fn ensure_client_edit(&mut self) {
         let sel = self.selected_client.clone();
@@ -1464,40 +1746,41 @@ impl State {
                     }
                 }
             }
-            ClientField::X => match edit.x.trim().parse::<f32>() {
-                Ok(v) if v.is_finite() => self.clients[ci].x = v,
+            // Whole integer inputs only; invalid values revert to the stored number.
+            ClientField::X => match edit.x.trim().parse::<i32>() {
+                Ok(v) => self.clients[ci].x = v,
                 _ => {
                     if let Some(e) = &mut self.client_edit {
-                        e.x = format_num(self.clients[ci].x);
+                        e.x = self.clients[ci].x.to_string();
                     }
                 }
             },
-            ClientField::Y => match edit.y.trim().parse::<f32>() {
-                Ok(v) if v.is_finite() => self.clients[ci].y = v,
+            ClientField::Y => match edit.y.trim().parse::<i32>() {
+                Ok(v) => self.clients[ci].y = v,
                 _ => {
                     if let Some(e) = &mut self.client_edit {
-                        e.y = format_num(self.clients[ci].y);
+                        e.y = self.clients[ci].y.to_string();
                     }
                 }
             },
-            ClientField::Rot => match edit.rot.trim().parse::<f32>() {
-                Ok(v) if v.is_finite() => self.clients[ci].rotation = v,
+            ClientField::Rot => match edit.rot.trim().parse::<i32>() {
+                Ok(v) => self.clients[ci].rotation = v,
                 _ => {
                     if let Some(e) = &mut self.client_edit {
-                        e.rot = format_num(self.clients[ci].rotation);
+                        e.rot = self.clients[ci].rotation.to_string();
                     }
                 }
             },
-            ClientField::W => match edit.w.trim().parse::<u32>() {
-                Ok(v) if v > 0 => self.clients[ci].disp_w = v,
+            ClientField::W => match edit.w.trim().parse::<i32>() {
+                Ok(v) => self.clients[ci].disp_w = v,
                 _ => {
                     if let Some(e) = &mut self.client_edit {
                         e.w = self.clients[ci].disp_w.to_string();
                     }
                 }
             },
-            ClientField::H => match edit.h.trim().parse::<u32>() {
-                Ok(v) if v > 0 => self.clients[ci].disp_h = v,
+            ClientField::H => match edit.h.trim().parse::<i32>() {
+                Ok(v) => self.clients[ci].disp_h = v,
                 _ => {
                     if let Some(e) = &mut self.client_edit {
                         e.h = self.clients[ci].disp_h.to_string();
@@ -1507,19 +1790,23 @@ impl State {
         }
     }
 
+    /// Any positive integer is stored; invalid input silently reverts to the saved value.
     pub fn apply_wall_width(&mut self) {
         let Some(edit) = self.wall_edit.clone() else {
             return;
         };
         let idx = edit.wall_index;
-        match edit.width.trim().parse::<u32>() {
-            Ok(v) if (1..=100_000).contains(&v) => {
+        match edit.width.trim().parse::<i32>() {
+            Ok(v) if v > 0 => {
                 let h = self
                     .walls
                     .get(&idx)
                     .map(|w| w.height)
                     .unwrap_or(DEFAULT_WALL_HEIGHT);
-                self.set_wall_size(idx, v, h);
+                self.set_wall_size(idx, v as u32, h);
+                if let Some(e) = &mut self.wall_edit {
+                    e.width_hint = None;
+                }
             }
             _ => {
                 if let Some(e) = &mut self.wall_edit {
@@ -1528,7 +1815,7 @@ impl State {
                         .get(&idx)
                         .map(|w| w.width.to_string())
                         .unwrap_or_else(|| DEFAULT_WALL_WIDTH.to_string());
-                    e.width_hint = Some("*Enter a width from 1 to 100000".to_string());
+                    e.width_hint = None;
                 }
             }
         }
@@ -1539,14 +1826,17 @@ impl State {
             return;
         };
         let idx = edit.wall_index;
-        match edit.height.trim().parse::<u32>() {
-            Ok(v) if (1..=100_000).contains(&v) => {
+        match edit.height.trim().parse::<i32>() {
+            Ok(v) if v > 0 => {
                 let w = self
                     .walls
                     .get(&idx)
                     .map(|w| w.width)
                     .unwrap_or(DEFAULT_WALL_WIDTH);
-                self.set_wall_size(idx, w, v);
+                self.set_wall_size(idx, w, v as u32);
+                if let Some(e) = &mut self.wall_edit {
+                    e.height_hint = None;
+                }
             }
             _ => {
                 if let Some(e) = &mut self.wall_edit {
@@ -1555,7 +1845,7 @@ impl State {
                         .get(&idx)
                         .map(|w| w.height.to_string())
                         .unwrap_or_else(|| DEFAULT_WALL_HEIGHT.to_string());
-                    e.height_hint = Some("*Enter a height from 1 to 100000".to_string());
+                    e.height_hint = None;
                 }
             }
         }
@@ -1603,8 +1893,6 @@ impl State {
             return;
         }
         let target = !self.diagnostic_on;
-        // `DiagnosticSwitch_Toggle` writes DiagnosticEnabled immediately; the 5 s
-        // progress bar is only the busy animation.
         self.diagnostic_on = target;
         self.diag_progress = Some(DiagProgress {
             started: Instant::now(),
@@ -1620,35 +1908,31 @@ impl State {
     }
 
     pub fn diagnostic_client_list(&self) -> String {
-        let active: Vec<&Client> = self
+        let mut active: Vec<&Client> = self
             .clients
             .iter()
             .filter(|c| self.effective_connected(c))
             .collect();
-        let mut out = format!("Connection Count: {}", active.len());
+        active.sort_by_key(|c| if c.conn == ConnType::Usb { 0 } else { 1 });
+        let mut out = format!("Connection Count: {}\n", active.len());
         for c in active {
             let on_wall = c.wall.is_some() && self.effective_videowall_enabled();
             let mode = c.display_mode.with_wall_suffix(on_wall);
             out.push_str(&format!(
-                "\n   => [{} - {} - License:{}] {} | {} ({})",
+                "   => [{} - {} - License:{}] {} | {} ({})\n",
                 c.conn.label(),
-                c.os.label(),
-                c.license.label_for(c.os),
+                c.os.enum_name(),
+                c.license.enum_name(),
                 c.description,
                 c.id.to_uppercase(),
                 mode
             ));
-        }
-        if out.lines().count() == 1 {
-            out.push_str("\n   (no active connections)");
         }
         out
     }
 
     pub fn save_diagnostics(&mut self) {
         if self.diagnostic_on {
-            // Exact text from `SCRightPanelDiagnostics.BtnSaveAllDiagInfo_Click`
-            // (0x0600007c @ 0x407350).
             self.diag_message = Some((
                 "Diagnostic mode is still ON. \nPlease switch OFF first.".to_string(),
                 true,
@@ -1656,13 +1940,13 @@ impl State {
             return;
         }
         let stamp = Local::now().format("%Y-%m-%d-%H%M%S").to_string();
-        let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
-        let folder = cwd.join(format!("{}-spacedeskRuntimeDiagnostics", stamp));
+        let cwd = data_dir();
+        let folder = cwd.join(format!("{}-HKMDisplayConsoleRuntimeDiagnostics", stamp));
         let result = (|| -> Result<(), String> {
             std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
             let mut summary = String::new();
-            summary.push_str("DISPLAY CONSOLE RUNTIME DIAGNOSTICS\n");
-            summary.push_str("===================================\n\n");
+            summary.push_str("HKM DISPLAY CONSOLE RUNTIME DIAGNOSTICS\n");
+            summary.push_str("=======================================\n\n");
             summary.push_str(&format!(
                 "Created: {}\n\n",
                 Local::now().format("%Y-%m-%d %H:%M:%S")
@@ -1697,7 +1981,7 @@ impl State {
             summary.push_str(&format!(
                 "Local Area Network: {} (TCP port {})\n",
                 if self.lan_enabled { "ON" } else { "OFF" },
-                TCP_PORT
+                active_tcp_port()
             ));
             summary.push_str(&format!(
                 "Android USB Control: {}\n",
@@ -1809,13 +2093,34 @@ impl State {
         });
         results.push(TroubleshootResult {
             title: "Incompatible software".to_string(),
-            passed: true,
-            detail: "No incompatible display-filter or overlay software detected.".to_string(),
+            passed: !self.incompatible_flags.iter().any(|&f| f),
+            detail: if !self.incompatible_flags.iter().any(|&f| f) {
+                "No incompatible display-filter or overlay software flagged.".to_string()
+            } else {
+                "Detected flagged incompatible software in Diagnostics -> Incompatible Products.".to_string()
+            },
         });
+        let vpn_adapters: Vec<&str> = self
+            .adapters
+            .iter()
+            .filter(|a| {
+                let t = a.interface_type.to_ascii_lowercase();
+                let n = a.name.to_ascii_lowercase();
+                t.contains("ppp") || t.contains("tunnel") || n.contains("vpn")
+            })
+            .map(|a| a.name.as_str())
+            .collect();
         results.push(TroubleshootResult {
             title: "Active VPN".to_string(),
-            passed: true,
-            detail: "No active VPN network.".to_string(),
+            passed: vpn_adapters.is_empty(),
+            detail: if vpn_adapters.is_empty() {
+                "No active VPN network.".to_string()
+            } else {
+                format!(
+                    "Detected: Active VPN ({}). Disable VPN if network discovery fails.",
+                    vpn_adapters.join(", ")
+                )
+            },
         });
         results.push(TroubleshootResult {
             title: "Firewall / antivirus".to_string(),
@@ -1879,20 +2184,31 @@ impl State {
         match msg.kind {
             UpdateResultKind::Available => {
                 self.update_available = true;
-                self.update_version = msg.version;
+                self.update_version = msg.version.clone();
                 self.update_msi = msg.msi;
                 self.update_error = None;
+                self.notice = Some(Notice::ok(format!(
+                    "HKM DISPLAY CONSOLE v{} is available.",
+                    msg.version
+                )));
             }
             UpdateResultKind::UpToDate => {
                 self.update_available = false;
                 self.update_version = String::new();
                 self.update_msi = String::new();
                 self.update_error = None;
-                self.control_message = Some("You are running the latest version.".to_string());
+                let text = format!(
+                    "HKM DISPLAY CONSOLE v{} is up to date.",
+                    crate::backend::APP_VERSION
+                );
+                self.control_message = Some(text.clone());
+                self.notice = Some(Notice::ok(text));
             }
             UpdateResultKind::Error => {
                 self.update_available = false;
-                self.update_error = Some(msg.error.unwrap_or_default());
+                let err = msg.error.unwrap_or_default();
+                self.update_error = Some(err.clone());
+                self.notice = Some(Notice::error(format!("Update check failed: {err}")));
             }
         }
         self.update_checked = true;
@@ -1966,12 +2282,24 @@ impl State {
             }
         }
 
+        if let Some(prog) = self.switch_progress {
+            if prog.started.elapsed() >= SWITCH_DURATION {
+                self.switch_progress = None;
+                self.restart_briefly();
+                let msg = format!(
+                    "{} {}.",
+                    prog.kind.label(),
+                    if prog.target { "ON" } else { "OFF" }
+                );
+                self.notice = Some(Notice::ok(msg.clone()));
+                self.control_message = Some(format!("{msg} Server restarting."));
+            }
+        }
+
         if let Some(prog) = self.diag_progress {
             if prog.started.elapsed() >= DIAGNOSTIC_DURATION {
                 self.diag_progress = None;
                 self.diagnostic_on = prog.target;
-                // `SCRightPanelDiagnostics.DiagnosticSwitch_Toggle` progress handler
-                // only clears the busy state; it does not restart the server.
                 let label = if prog.target {
                     "Runtime Diagnostic Collection Started"
                 } else {
@@ -1991,6 +2319,7 @@ impl State {
 
     pub fn needs_animation(&self) -> bool {
         self.switching_until.is_some()
+            || self.switch_progress.is_some()
             || self.diag_progress.is_some()
             || self.notice.is_some()
             || self.confirm.is_some()
@@ -2017,8 +2346,7 @@ pub fn seconds_from_ms(ms: i64) -> String {
     }
 }
 
-/// Label for a value already stored in seconds (connection close delay in the original is raw
-/// seconds, not milliseconds).
+/// Format a value already stored in seconds.
 pub fn seconds_label(secs: i64) -> String {
     if secs < 0 {
         "-1 (infinite)".to_string()
@@ -2043,4 +2371,62 @@ pub fn now_stamp() -> String {
 /// Local date-only stamp.
 pub fn today_stamp() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_and_delay_validation_rules() {
+        let pw = random_password();
+        assert_eq!(pw.len(), 8);
+        assert!(pw.chars().all(|c| matches!(c, '0'..='9' | 'A'..='F')));
+
+        let mut s = State::new_with_db(None);
+        s.loss_delay_input = "30".to_string();
+        s.apply_loss_delay();
+        assert_eq!(s.loss_delay_ms, 30_000);
+
+        s.loss_delay_input = "-1".to_string();
+        s.apply_loss_delay();
+        assert_eq!(s.loss_delay_ms, -1);
+
+        s.loss_delay_input = "-2".to_string();
+        s.apply_loss_delay();
+        assert_eq!(s.loss_delay_ms, -1);
+
+        s.close_delay_input = "12".to_string();
+        s.apply_close_delay();
+        assert_eq!(s.close_delay_s, 12);
+
+        s.close_delay_input = "bad".to_string();
+        s.apply_close_delay();
+        assert_eq!(s.close_delay_s, 12);
+    }
+
+    #[test]
+    fn license_and_wall_scaling_rules() {
+        assert_eq!(LicenseType::Free.label_for(OsType::Windows), "FREE");
+        assert_eq!(LicenseType::Free.label_for(OsType::Unknown), "FREE");
+        assert_eq!(LicenseType::Free.label_for(OsType::Android), "NON-COMMERCIAL");
+        assert_eq!(
+            LicenseType::BusinessAndroid.label_for(OsType::Android),
+            "COMMERCIAL"
+        );
+
+        let mut s = State::new_with_db(None);
+        let dir = std::env::temp_dir().join(format!("hkm_state_test_{}", uuid::Uuid::new_v4()));
+        let mut db = crate::db::Db::open(&dir).unwrap();
+        s.encryption_enabled = true;
+        s.password = "CAFE1234".to_string();
+        s.tour_done = true;
+        s.flush_to_db(&mut db).unwrap();
+
+        let loaded = State::new_with_db(Some(&db));
+        assert!(loaded.encryption_enabled);
+        assert_eq!(loaded.password, "CAFE1234");
+        assert!(loaded.tour_done);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

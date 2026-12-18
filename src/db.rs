@@ -1,11 +1,8 @@
-//! Local persistence (SQLite) for console settings, video walls and the
-//! client registry + connection history. The original kept these in the
-//! Windows registry and an XML file (`DisplayClientList.xml`); we use a
-//! single database file next to the app data so the console and any future
-//! tools stay in sync without touching the system registry.
+//! Local SQLite persistence for HKM DISPLAY CONSOLE settings, video walls,
+//! connected/historical viewer records, and session history.
 
-use rusqlite::{Connection, params};
-use std::path::PathBuf;
+use rusqlite::{params, Connection};
+use std::path::Path;
 
 pub const DB_FILE: &str = "display-console.db";
 
@@ -16,14 +13,46 @@ pub struct SettingRow {
 }
 
 #[derive(Clone, Debug)]
-pub struct ClientHistory {
+pub struct PersistedClient {
     pub client_id: String,
     pub description: String,
     pub os: String,
     pub connection: String,
+    pub display_mode: String,
+    pub connected: bool,
+    pub width: u32,
+    pub height: u32,
+    pub ip: String,
+    pub hostname: String,
+    pub license: String,
+    pub encoding: String,
+    pub target_id: String,
+    pub adapter_luid: String,
+    pub wall_index: Option<i64>,
+    pub x: i32,
+    pub y: i32,
+    pub rotation: i32,
+    pub disp_w: i32,
+    pub disp_h: i32,
+    pub contrast: i32,
+    pub brightness: i32,
+    pub quality: i32,
+    pub flipped: bool,
+    pub distribution: u32,
+    pub disconnect_reason: String,
     pub first_seen: String,
     pub last_seen: String,
     pub session_count: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClientHistory {
+    pub id: i64,
+    pub client_id: String,
+    pub description: String,
+    pub connected_at: String,
+    pub disconnected_at: Option<String>,
+    pub reason: String,
 }
 
 pub struct Db {
@@ -31,9 +60,12 @@ pub struct Db {
 }
 
 impl Db {
-    pub fn open(dir: &PathBuf) -> Result<Self, String> {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("create data dir: {e}"))?;
+        }
         let path = if dir.as_os_str().is_empty() {
-            PathBuf::from(DB_FILE)
+            std::path::PathBuf::from(DB_FILE)
         } else {
             dir.join(DB_FILE)
         };
@@ -46,6 +78,7 @@ impl Db {
     }
 
     fn init(&self) -> Result<(), String> {
+        // Note: column is named `wall_index` (not `index`, which is a reserved SQLite keyword).
         self.conn
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS settings (
@@ -53,7 +86,7 @@ impl Db {
                     value TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS walls (
-                    index INTEGER PRIMARY KEY,
+                    wall_index INTEGER PRIMARY KEY,
                     width INTEGER NOT NULL,
                     height INTEGER NOT NULL,
                     fps INTEGER NOT NULL
@@ -67,7 +100,24 @@ impl Db {
                     connected INTEGER NOT NULL DEFAULT 0,
                     width INTEGER NOT NULL DEFAULT 0,
                     height INTEGER NOT NULL DEFAULT 0,
+                    ip TEXT NOT NULL DEFAULT '',
+                    hostname TEXT NOT NULL DEFAULT '',
+                    license TEXT NOT NULL DEFAULT '',
+                    encoding TEXT NOT NULL DEFAULT '',
+                    target_id TEXT NOT NULL DEFAULT '',
+                    adapter_luid TEXT NOT NULL DEFAULT '',
                     wall_index INTEGER,
+                    x INTEGER NOT NULL DEFAULT 0,
+                    y INTEGER NOT NULL DEFAULT 0,
+                    rotation INTEGER NOT NULL DEFAULT 0,
+                    disp_w INTEGER NOT NULL DEFAULT 0,
+                    disp_h INTEGER NOT NULL DEFAULT 0,
+                    contrast INTEGER NOT NULL DEFAULT 0,
+                    brightness INTEGER NOT NULL DEFAULT 0,
+                    quality INTEGER NOT NULL DEFAULT 1,
+                    flipped INTEGER NOT NULL DEFAULT 0,
+                    distribution INTEGER NOT NULL DEFAULT 0,
+                    disconnect_reason TEXT NOT NULL DEFAULT '',
                     first_seen TEXT NOT NULL,
                     last_seen TEXT NOT NULL,
                     session_count INTEGER NOT NULL DEFAULT 0
@@ -78,10 +128,51 @@ impl Db {
                     description TEXT NOT NULL,
                     connected_at TEXT NOT NULL,
                     disconnected_at TEXT,
-                    reason TEXT
+                    reason TEXT NOT NULL DEFAULT ''
                 );",
             )
-            .map_err(|e| format!("init: {e}"))
+            .map_err(|e| format!("init: {e}"))?;
+        self.migrate_clients_columns()?;
+        Ok(())
+    }
+
+    fn migrate_clients_columns(&self) -> Result<(), String> {
+        let mut stmt = self
+            .conn
+            .prepare("PRAGMA table_info(clients)")
+            .map_err(|e| format!("pragma table_info(clients): {e}"))?;
+        let existing: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("query table_info(clients): {e}"))?
+            .filter_map(|r| r.ok())
+            .collect();
+        let additions = [
+            ("ip", "TEXT NOT NULL DEFAULT ''"),
+            ("hostname", "TEXT NOT NULL DEFAULT ''"),
+            ("license", "TEXT NOT NULL DEFAULT ''"),
+            ("encoding", "TEXT NOT NULL DEFAULT ''"),
+            ("target_id", "TEXT NOT NULL DEFAULT ''"),
+            ("adapter_luid", "TEXT NOT NULL DEFAULT ''"),
+            ("x", "INTEGER NOT NULL DEFAULT 0"),
+            ("y", "INTEGER NOT NULL DEFAULT 0"),
+            ("rotation", "INTEGER NOT NULL DEFAULT 0"),
+            ("disp_w", "INTEGER NOT NULL DEFAULT 0"),
+            ("disp_h", "INTEGER NOT NULL DEFAULT 0"),
+            ("contrast", "INTEGER NOT NULL DEFAULT 0"),
+            ("brightness", "INTEGER NOT NULL DEFAULT 0"),
+            ("quality", "INTEGER NOT NULL DEFAULT 1"),
+            ("flipped", "INTEGER NOT NULL DEFAULT 0"),
+            ("distribution", "INTEGER NOT NULL DEFAULT 0"),
+            ("disconnect_reason", "TEXT NOT NULL DEFAULT ''"),
+        ];
+        for (col, def) in additions {
+            if !existing.iter().any(|c| c == col) {
+                self.conn
+                    .execute(&format!("ALTER TABLE clients ADD COLUMN {col} {def}"), [])
+                    .map_err(|e| format!("migrate clients.{col}: {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     // ---- settings ----
@@ -107,17 +198,20 @@ impl Db {
         Ok(())
     }
 
-    pub fn settings_all(&self) -> Vec<SettingRow> {
+    pub fn settings_all(&self) -> Result<Vec<SettingRow>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT key, value FROM settings")
-            .ok()
-            .expect("prepare settings");
+            .prepare("SELECT key, value FROM settings ORDER BY key")
+            .map_err(|e| format!("prepare settings: {e}"))?;
         let rows = stmt
-            .query_map([], |r| Ok(SettingRow { key: r.get(0)?, value: r.get(1)? }))
-            .ok()
-            .expect("query settings");
-        rows.filter_map(|r| r.ok()).collect()
+            .query_map([], |r| {
+                Ok(SettingRow {
+                    key: r.get(0)?,
+                    value: r.get(1)?,
+                })
+            })
+            .map_err(|e| format!("query settings: {e}"))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
     pub fn clear_settings(&mut self) -> Result<(), String> {
@@ -129,25 +223,36 @@ impl Db {
 
     // ---- walls ----
 
-    pub fn walls_load(&self) -> Vec<(i64, i64, i64, i64)> {
+    pub fn walls_load(&self) -> Result<Vec<(i64, i64, i64, i64)>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT index, width, height, fps FROM walls ORDER BY index")
-            .ok()
-            .expect("prepare walls");
+            .prepare("SELECT wall_index, width, height, fps FROM walls ORDER BY wall_index")
+            .map_err(|e| format!("prepare walls: {e}"))?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))
-            .ok()
-            .expect("query walls");
-        rows.filter_map(|r| r.ok()).collect()
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|e| format!("query walls: {e}"))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    pub fn wall_upsert(&mut self, index: i64, width: i64, height: i64, fps: i64) -> Result<(), String> {
+    pub fn wall_upsert(
+        &mut self,
+        wall_index: i64,
+        width: i64,
+        height: i64,
+        fps: i64,
+    ) -> Result<(), String> {
         self.conn
             .execute(
-                "INSERT INTO walls(index, width, height, fps) VALUES(?1, ?2, ?3, ?4)
-                 ON CONFLICT(index) DO UPDATE SET width = excluded.width, height = excluded.height, fps = excluded.fps",
-                params![index, width, height, fps],
+                "INSERT INTO walls(wall_index, width, height, fps) VALUES(?1, ?2, ?3, ?4)
+                 ON CONFLICT(wall_index) DO UPDATE SET width = excluded.width, height = excluded.height, fps = excluded.fps",
+                params![wall_index, width, height, fps],
             )
             .map_err(|e| format!("wall_upsert: {e}"))?;
         Ok(())
@@ -162,65 +267,142 @@ impl Db {
 
     // ---- clients ----
 
-    pub fn clients_load(&self) -> Vec<(String, String, String, String, String, bool, u32, u32, Option<i64>, String, String, u64)> {
+    pub fn clients_load(&self) -> Result<Vec<PersistedClient>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT client_id, description, os, connection, display_mode, connected, width, height, wall_index, first_seen, last_seen, session_count FROM clients")
-            .ok()
-            .expect("prepare clients");
+            .prepare(
+                "SELECT client_id, description, os, connection, display_mode, connected,
+                        width, height, ip, hostname, license, encoding, target_id,
+                        adapter_luid, wall_index, x, y, rotation, disp_w, disp_h,
+                        contrast, brightness, quality, flipped, distribution,
+                        disconnect_reason, first_seen, last_seen, session_count
+                 FROM clients
+                 ORDER BY rowid",
+            )
+            .map_err(|e| format!("prepare clients: {e}"))?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, bool>(5)?,
-                    r.get::<_, u32>(6)?,
-                    r.get::<_, u32>(7)?,
-                    r.get::<_, Option<i64>>(8)?,
-                    r.get::<_, String>(9)?,
-                    r.get::<_, String>(10)?,
-                    r.get::<_, u64>(11)?,
-                ))
+                Ok(PersistedClient {
+                    client_id: r.get(0)?,
+                    description: r.get(1)?,
+                    os: r.get(2)?,
+                    connection: r.get(3)?,
+                    display_mode: r.get(4)?,
+                    connected: r.get(5)?,
+                    width: r.get(6)?,
+                    height: r.get(7)?,
+                    ip: r.get(8)?,
+                    hostname: r.get(9)?,
+                    license: r.get(10)?,
+                    encoding: r.get(11)?,
+                    target_id: r.get(12)?,
+                    adapter_luid: r.get(13)?,
+                    wall_index: r.get(14)?,
+                    x: r.get(15)?,
+                    y: r.get(16)?,
+                    rotation: r.get(17)?,
+                    disp_w: r.get(18)?,
+                    disp_h: r.get(19)?,
+                    contrast: r.get(20)?,
+                    brightness: r.get(21)?,
+                    quality: r.get(22)?,
+                    flipped: r.get(23)?,
+                    distribution: r.get(24)?,
+                    disconnect_reason: r.get(25)?,
+                    first_seen: r.get(26)?,
+                    last_seen: r.get(27)?,
+                    session_count: r.get(28)?,
+                })
             })
-            .ok()
-            .expect("query clients");
-        rows.filter_map(|r| r.ok()).collect()
+            .map_err(|e| format!("query clients: {e}"))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    pub fn client_upsert(&mut self, c: &super::model::Client, now: &str) -> Result<(), String> {
+    pub fn client_upsert(
+        &mut self,
+        c: &super::model::Client,
+        now: &str,
+        bump_session: bool,
+    ) -> Result<(), String> {
         let wall = c.wall.map(|w| w as i64);
-        let conn = &self.conn;
-        conn.execute(
-            "INSERT INTO clients(client_id, description, os, connection, display_mode, connected, width, height, wall_index, first_seen, last_seen, session_count)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, 1)
-             ON CONFLICT(client_id) DO UPDATE SET
-                description = excluded.description,
-                os = excluded.os,
-                connection = excluded.connection,
-                display_mode = excluded.display_mode,
-                connected = excluded.connected,
-                width = excluded.width,
-                height = excluded.height,
-                wall_index = excluded.wall_index,
-                last_seen = excluded.last_seen,
-                session_count = clients.session_count + 1",
-            params![
-                c.id,
-                c.description,
-                c.os.label(),
-                c.conn.label(),
-                c.display_mode.label(),
-                c.connected,
-                c.width,
-                c.height,
-                wall,
-                now,
-            ],
-        )
-        .map_err(|e| format!("client_upsert: {e}"))?;
+        let session_delta: i64 = if bump_session { 1 } else { 0 };
+        self.conn
+            .execute(
+                "INSERT INTO clients(
+                    client_id, description, os, connection, display_mode, connected,
+                    width, height, ip, hostname, license, encoding, target_id, adapter_luid,
+                    wall_index, x, y, rotation, disp_w, disp_h,
+                    contrast, brightness, quality, flipped, distribution,
+                    disconnect_reason, first_seen, last_seen, session_count
+                 )
+                 VALUES(
+                    ?1, ?2, ?3, ?4, ?5, ?6,
+                    ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                    ?15, ?16, ?17, ?18, ?19, ?20,
+                    ?21, ?22, ?23, ?24, ?25,
+                    ?26, ?27, ?28, 1
+                 )
+                 ON CONFLICT(client_id) DO UPDATE SET
+                    description = excluded.description,
+                    os = excluded.os,
+                    connection = excluded.connection,
+                    display_mode = excluded.display_mode,
+                    connected = excluded.connected,
+                    width = excluded.width,
+                    height = excluded.height,
+                    ip = excluded.ip,
+                    hostname = excluded.hostname,
+                    license = excluded.license,
+                    encoding = excluded.encoding,
+                    target_id = excluded.target_id,
+                    adapter_luid = excluded.adapter_luid,
+                    wall_index = excluded.wall_index,
+                    x = excluded.x,
+                    y = excluded.y,
+                    rotation = excluded.rotation,
+                    disp_w = excluded.disp_w,
+                    disp_h = excluded.disp_h,
+                    contrast = excluded.contrast,
+                    brightness = excluded.brightness,
+                    quality = excluded.quality,
+                    flipped = excluded.flipped,
+                    distribution = excluded.distribution,
+                    disconnect_reason = excluded.disconnect_reason,
+                    last_seen = CASE WHEN ?29 > 0 THEN excluded.last_seen ELSE clients.last_seen END,
+                    session_count = clients.session_count + ?29",
+                params![
+                    c.id,
+                    c.description,
+                    c.os.enum_name(),
+                    c.conn.label(),
+                    c.display_mode.label(),
+                    c.connected,
+                    c.width,
+                    c.height,
+                    c.ip,
+                    c.hostname,
+                    c.license.enum_name(),
+                    c.encoding.label(),
+                    c.target_id,
+                    c.adapter_luid,
+                    wall,
+                    c.x,
+                    c.y,
+                    c.rotation,
+                    c.disp_w,
+                    c.disp_h,
+                    c.contrast,
+                    c.brightness,
+                    c.quality,
+                    c.flipped,
+                    c.distribution,
+                    c.disconnect_reason,
+                    if c.connect_date.is_empty() { now } else { c.connect_date.as_str() },
+                    if c.connect_stop.is_empty() || c.connect_stop == "--" { now } else { c.connect_stop.as_str() },
+                    session_delta,
+                ],
+            )
+            .map_err(|e| format!("client_upsert: {e}"))?;
         Ok(())
     }
 
@@ -260,25 +442,98 @@ impl Db {
         Ok(())
     }
 
-    pub fn history_all(&self) -> Vec<(i64, String, String, String, Option<String>, String)> {
+    pub fn history_all(&self) -> Result<Vec<ClientHistory>, String> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id, client_id, description, connected_at, disconnected_at, reason FROM connection_history ORDER BY id DESC LIMIT 500")
-            .ok()
-            .expect("prepare history");
+            .prepare(
+                "SELECT id, client_id, description, connected_at, disconnected_at, reason
+                 FROM connection_history ORDER BY id DESC LIMIT 500",
+            )
+            .map_err(|e| format!("prepare history: {e}"))?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
+                Ok(ClientHistory {
+                    id: r.get(0)?,
+                    client_id: r.get(1)?,
+                    description: r.get(2)?,
+                    connected_at: r.get(3)?,
+                    disconnected_at: r.get(4)?,
+                    reason: r.get(5)?,
+                })
             })
-            .ok()
-            .expect("query history");
-        rows.filter_map(|r| r.ok()).collect()
+            .map_err(|e| format!("query history: {e}"))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ConnType, DisplayMode, EncodingType, LicenseType, OsType};
+
+    #[test]
+    fn sqlite_schema_and_roundtrip_work() {
+        let dir = std::env::temp_dir().join(format!("hkm_db_test_{}", uuid::Uuid::new_v4()));
+        let mut db = Db::open(&dir).expect("open temp db");
+        db.setting_set("encryption_enabled", "1").unwrap();
+        db.setting_set("password", "A1B2C3D4").unwrap();
+        assert_eq!(db.setting_get("encryption_enabled", "0"), "1");
+        assert_eq!(db.setting_get("password", ""), "A1B2C3D4");
+
+        db.wall_upsert(0, 3840, 2160, 60).unwrap();
+        db.wall_upsert(1, 2560, 1440, 30).unwrap();
+        let walls = db.walls_load().unwrap();
+        assert_eq!(walls, vec![(0, 3840, 2160, 60), (1, 2560, 1440, 30)]);
+
+        let client = crate::model::Client {
+            id: "c-1".to_string(),
+            description: "Pixel 9".to_string(),
+            os: OsType::Android,
+            conn: ConnType::Network,
+            license: LicenseType::BusinessAndroid,
+            display_mode: DisplayMode::DesktopExtension,
+            width: 1920,
+            height: 1080,
+            refresh: 60,
+            ip: "192.168.1.44".to_string(),
+            hostname: "Pixel-9".to_string(),
+            remote_addr: "192.168.1.44:50000".to_string(),
+            local_addr: "192.168.1.10:28252".to_string(),
+            target_id: "T1".to_string(),
+            adapter_luid: "0x1".to_string(),
+            encoding: EncodingType::Hardware,
+            connected: false,
+            connect_date: "2026-12-18".to_string(),
+            connect_start: "2026-12-18 12:00:00".to_string(),
+            connect_stop: "2026-12-18 12:05:00".to_string(),
+            disconnect_reason: "Disconnected properly".to_string(),
+            bits_per_sec: 0,
+            frames_per_sec: 0.0,
+            latency_ms: 4.2,
+            wall: Some(1),
+            x: 100,
+            y: 20,
+            rotation: 90,
+            disp_w: 1280,
+            disp_h: 720,
+            contrast: 10,
+            brightness: -5,
+            quality: 85,
+            flipped: true,
+            distribution: 1,
+        };
+        db.client_upsert(&client, "2026-12-18 12:05:00", false).unwrap();
+        db.client_upsert(&client, "2026-12-18 12:06:00", false).unwrap();
+        let loaded = db.clients_load().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].session_count, 1);
+        assert_eq!(loaded[0].wall_index, Some(1));
+        assert_eq!(loaded[0].quality, 85);
+        assert!(loaded[0].flipped);
+
+        db.history_push("c-1", "Pixel 9", "2026-12-18 12:00:00", Some("2026-12-18 12:05:00"), "Disconnected properly").unwrap();
+        assert_eq!(db.history_all().unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

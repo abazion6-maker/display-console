@@ -1,24 +1,21 @@
 //! Backend: real machine data (hostname, network adapters, IP addresses),
 //! the TCP server on port 28252 with the viewer protocol, discovery
-//! announcements, screen capture streaming and the update check.
-//!
-//! This replaces the earlier demo/simulated data with real data gathered from
-//! the machine, and keeps the console UI and the database in sync through
-//! `Db`.
+//! announcements, shared screen capture streaming and update checking.
 
-use crate::protocol::{Message, TCP_PORT};
+use crate::protocol::Message;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use std::io::BufRead;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const APP_VERSION: &str = "1.0.0";
 
-/// Timestamp helper (avoids depending on the console's model module).
+/// Timestamp helper (YYYY-MM-DD HH:MM:SS local time).
 pub fn now_stamp() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
@@ -27,7 +24,7 @@ pub fn now_stamp() -> String {
 // Real machine data
 // ---------------------------------------------------------------------------
 
-/// Machine hostname (the original shows `LbMachineName` = hostname).
+/// Machine hostname.
 pub fn hostname() -> String {
     gethostname::gethostname().to_string_lossy().to_string()
 }
@@ -41,7 +38,7 @@ pub fn enumerate_adapters() -> Vec<(String, String, String, u32, String)> {
             if ip.is_empty() {
                 continue;
             }
-            out.push((name.clone(), desc, ip, speed, kind));
+            out.push((name, desc, ip, speed, kind));
         }
     }
     if out.is_empty() {
@@ -61,13 +58,15 @@ fn get_adapters_impl() -> Result<Vec<(String, String, String, u32, String)>, Str
     let mut out = Vec::new();
     // Windows adapter list lives under:
     //   HKLM\SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}
-    let key_path = r"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}";
+    let key_path =
+        r"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}";
     use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
     let key = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(key_path)
         .map_err(|e| e.to_string())?;
-    let mut seen: HashMap<String, String> = HashMap::new();
+    // (guid, driver_desc, connection_alias)
+    let mut seen: Vec<(String, String, String)> = Vec::new();
     for name in key.enum_keys().filter_map(|r| r.ok()) {
         if let Ok(sub) = key.open_subkey(&name) {
             let desc = sub
@@ -77,47 +76,69 @@ fn get_adapters_impl() -> Result<Vec<(String, String, String, u32, String)>, Str
             if desc.is_empty() {
                 continue;
             }
-            // The registry key name is the interface GUID; its "Connection"
-            // subkey carries the PnP instance. We match IPv4s by interface
-            // name, so store the GUID -> description map.
-            seen.insert(name.clone(), desc);
+            let alias = sub
+                .open_subkey("Connection")
+                .and_then(|c| c.get_value::<String, _>("Name"))
+                .unwrap_or_default();
+            seen.push((name, desc, alias));
         }
     }
-    // Fill in real IPv4s from the local-ip-address crate (names there match
-    // the friendly adapter names, so we pair them by description substring).
+
     if let Ok(list) = local_ip_address::list_afinet_netifas() {
         let mut ips: Vec<(String, String)> = Vec::new();
         for (ifname, ip) in list {
             if let IpAddr::V4(v4) = ip {
                 if !v4.is_loopback() && !v4.is_link_local() {
-                    ips.push((ifname.clone(), v4.to_string()));
+                    ips.push((ifname, v4.to_string()));
                 }
             }
         }
-        for (guid, desc) in seen {
-            // local_ip_address interface names often equal the friendly name.
-            let matched = ips
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(&desc) || n.contains(&desc) || desc.contains(n))
-                .cloned();
-            let ip = matched.map(|(_, ip)| ip).unwrap_or_default();
-            let kind = if desc.to_lowercase().contains("wireless") || desc.to_lowercase().contains("wi-fi") {
-                "IEEE 802.11"
-            } else if desc.to_lowercase().contains("ethernet") || desc.to_lowercase().contains("pci") {
-                "Ethernet"
-            } else if desc.to_lowercase().contains("virtual") {
-                "Virtual"
-            } else {
-                "Ethernet"
+        let mut matched_ips: Vec<bool> = vec![false; ips.len()];
+        for (guid, desc, alias) in seen {
+            let idx = ips.iter().position(|(n, _)| {
+                (!alias.is_empty() && n.eq_ignore_ascii_case(&alias))
+                    || n.eq_ignore_ascii_case(&desc)
+                    || n.contains(&desc)
+                    || desc.contains(n)
+            });
+            let Some(i) = idx else {
+                continue;
             };
-            out.push((desc, format!("{guid}"), ip, 0, kind.to_string()));
+            matched_ips[i] = true;
+            let ip = ips[i].1.clone();
+            let display_name = if alias.is_empty() {
+                desc.clone()
+            } else {
+                format!("{desc} ({alias})")
+            };
+            let kind = infer_adapter_kind(&desc, &alias);
+            out.push((display_name, guid, ip, 0, kind));
+        }
+        // Include any remaining active IPv4 interfaces that lacked a registry match.
+        for ((ifname, ip), used) in ips.into_iter().zip(matched_ips) {
+            if !used {
+                let kind = infer_adapter_kind(&ifname, &ifname);
+                out.push((ifname.clone(), ifname, ip, 0, kind));
+            }
         }
     } else {
-        for (guid, desc) in seen {
-            out.push((desc, format!("{guid}"), "127.0.0.1".to_string(), 0, "Ethernet".to_string()));
+        for (guid, desc, _) in seen {
+            out.push((desc, guid, "127.0.0.1".to_string(), 0, "Ethernet".to_string()));
         }
     }
     Ok(out)
+}
+
+#[cfg(windows)]
+fn infer_adapter_kind(desc: &str, alias: &str) -> String {
+    let lower = format!("{desc} {alias}").to_lowercase();
+    if lower.contains("wireless") || lower.contains("wi-fi") || lower.contains("wlan") {
+        "IEEE 802.11".to_string()
+    } else if lower.contains("virtual") || lower.contains("hyper-v") || lower.contains("vethernet") {
+        "Virtual".to_string()
+    } else {
+        "Ethernet".to_string()
+    }
 }
 
 #[cfg(not(windows))]
@@ -127,7 +148,13 @@ fn get_adapters_impl() -> Result<Vec<(String, String, String, u32, String)>, Str
         for (ifname, ip) in list {
             if let IpAddr::V4(v4) = ip {
                 if !v4.is_loopback() && !v4.is_link_local() {
-                    out.push((ifname.clone(), ifname.clone(), v4.to_string(), 0, "Ethernet".to_string()));
+                    out.push((
+                        ifname.clone(),
+                        ifname,
+                        v4.to_string(),
+                        0,
+                        "Ethernet".to_string(),
+                    ));
                 }
             }
         }
@@ -135,7 +162,7 @@ fn get_adapters_impl() -> Result<Vec<(String, String, String, u32, String)>, Str
     Ok(out)
 }
 
-/// Very simple profile detection: Ethernet -> Private, otherwise Public.
+/// Simple profile classification.
 pub fn network_profile(_name: &str) -> String {
     "Private".to_string()
 }
@@ -148,13 +175,14 @@ pub fn primary_ipv4() -> String {
         .unwrap_or_else(|| "127.0.0.1".to_string())
 }
 
-/// Active TCP connections on port 28252 (established state), mirroring
-/// `SCNetworkInterface.ActiveTCPConnectionUpdate`.
+/// Active TCP connections on the configured console port (established state),
+/// mirroring `SCNetworkInterface.ActiveTCPConnectionUpdate`.
 pub fn active_connections() -> Vec<(String, String)> {
+    let suffix = format!(":{}", crate::protocol::tcp_port());
     let mut out = Vec::new();
-    if let Ok(list) = get_active_tcp_impl() {
-        for (local, remote) in list {
-            if local.ends_with(":28252") {
+    if let Ok(list) = get_active_tcp_impl(&suffix) {
+        for (remote, local) in list {
+            if local.ends_with(&suffix) {
                 out.push((remote, local));
             }
         }
@@ -163,9 +191,7 @@ pub fn active_connections() -> Vec<(String, String)> {
 }
 
 #[cfg(windows)]
-fn get_active_tcp_impl() -> Result<Vec<(String, String)>, String> {
-    // Parse the output of `netstat -ano` filtered to ESTABLISHED and our port.
-    // This avoids heavy P/Invoke and stays dependency-light.
+fn get_active_tcp_impl(port_suffix: &str) -> Result<Vec<(String, String)>, String> {
     use std::process::Command;
     let out = Command::new("netstat")
         .arg("-ano")
@@ -184,7 +210,7 @@ fn get_active_tcp_impl() -> Result<Vec<(String, String)>, String> {
         }
         let local = parts[1];
         let remote = parts[2];
-        if local.ends_with(":28252") {
+        if local.ends_with(port_suffix) {
             result.push((remote.to_string(), local.to_string()));
         }
     }
@@ -192,7 +218,7 @@ fn get_active_tcp_impl() -> Result<Vec<(String, String)>, String> {
 }
 
 #[cfg(not(windows))]
-fn get_active_tcp_impl() -> Result<Vec<(String, String)>, String> {
+fn get_active_tcp_impl(_port_suffix: &str) -> Result<Vec<(String, String)>, String> {
     Ok(Vec::new())
 }
 
@@ -209,31 +235,63 @@ pub fn proof(salt: &str, password: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Update check (mirrors `VersionPublicGet_` + `LatestMsiFileNameGet_`)
+// Update check (plain version.txt or GitHub Releases latest JSON)
 // ---------------------------------------------------------------------------
 
-/// Returns Some((public_version, msi_url)) when a newer version is available,
-/// None otherwise (or on network error).
-pub fn update_check(version_url: &str, local_version: &str) -> Result<Option<(String, String)>, String> {
+pub const DEFAULT_UPDATE_URL: &str =
+    "https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt";
+pub const RELEASES_PAGE_URL: &str =
+    "https://github.com/abazion6-maker/display-console/releases";
+
+/// Returns `Some((public_version, release_url))` when a newer version is
+/// available, or `None` when the running build is already up to date.
+///
+/// Accepts either a plain-text `version.txt` (e.g. `1.0.0`) or a GitHub
+/// Releases API JSON payload (`{"tag_name":"v1.1.0","html_url":"..."}`).
+pub fn update_check(
+    version_url: &str,
+    local_version: &str,
+) -> Result<Option<(String, String)>, String> {
     let resp = ureq::get(version_url)
+        .set("User-Agent", &format!("HKM-Display-Console/{local_version}"))
         .timeout(Duration::from_secs(8))
         .call()
         .map_err(|e| format!("update check: {e}"))?;
     let text = resp.into_string().map_err(|e| e.to_string())?;
-    let public = extract_version(&text);
+    Ok(parse_update_payload(&text, local_version))
+}
+
+/// Parse a `version.txt` or GitHub Releases JSON payload against `local_version`.
+pub fn parse_update_payload(text: &str, local_version: &str) -> Option<(String, String)> {
+    let trimmed = text.trim();
+    let (public, explicit_url) = if trimmed.starts_with('{') {
+        let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+        let tag = v
+            .get("tag_name")
+            .or_else(|| v.get("version"))
+            .and_then(|x| x.as_str())
+            .unwrap_or_default();
+        let url = v
+            .get("html_url")
+            .or_else(|| v.get("download_url"))
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string());
+        (extract_version(tag), url)
+    } else {
+        (extract_version(trimmed), None)
+    };
     if public.is_empty() {
-        return Ok(None);
+        return None;
     }
-    let local = local_version.to_string();
-    if local.starts_with("0.") {
-        // original: `text.StartsWith("0.")` then strips 2 chars
+    let local = local_version
+        .trim()
+        .trim_start_matches(['v', 'V']);
+    if !compare_versions(&public, local) {
+        return None;
     }
-    let newer = compare_versions(&public, &local);
-    let msi = format!(
-        "https://example.invalid/spacedesk/{}.msi",
-        public.replace('.', "_")
-    );
-    Ok(if newer { Some((public, msi)) } else { None })
+    let release_url =
+        explicit_url.unwrap_or_else(|| format!("{RELEASES_PAGE_URL}/tag/v{public}"));
+    Some((public, release_url))
 }
 
 pub fn extract_version(text: &str) -> String {
@@ -280,6 +338,71 @@ pub fn compare_versions(a: &str, b: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// Shared screen capture cache (captures and encodes once per frame tick)
+// ---------------------------------------------------------------------------
+
+struct CachedFrame {
+    seq: u64,
+    captured_at: Instant,
+    width: u32,
+    height: u32,
+    jpeg_len: usize,
+    b64: Arc<String>,
+}
+
+struct FrameBroadcaster {
+    seq: AtomicU64,
+    cache: Mutex<Option<CachedFrame>>,
+}
+
+impl FrameBroadcaster {
+    fn new() -> Self {
+        Self {
+            seq: AtomicU64::new(0),
+            cache: Mutex::new(None),
+        }
+    }
+
+    fn next_frame(&self, last_sent_seq: u64) -> Result<(u64, u32, u32, usize, Arc<String>), String> {
+        {
+            let guard = self.cache.lock().unwrap();
+            if let Some(cached) = &*guard {
+                if cached.seq > last_sent_seq
+                    && cached.captured_at.elapsed() < Duration::from_millis(33)
+                {
+                    return Ok((
+                        cached.seq,
+                        cached.width,
+                        cached.height,
+                        cached.jpeg_len,
+                        cached.b64.clone(),
+                    ));
+                }
+            }
+        }
+
+        let img = capture_primary()?;
+        let (w, h) = (img.width(), img.height());
+        let jpeg = jpeg_bytes(&img, 80);
+        let jpeg_len = jpeg.len();
+        let b64 = Arc::new(base64_encode(&jpeg));
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = Instant::now();
+
+        let mut guard = self.cache.lock().unwrap();
+        *guard = Some(CachedFrame {
+            seq,
+            captured_at: now,
+            width: w,
+            height: h,
+            jpeg_len,
+            b64: b64.clone(),
+        });
+        Ok((seq, w, h, jpeg_len, b64))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // TCP server + viewer sessions
 // ---------------------------------------------------------------------------
 
@@ -291,10 +414,23 @@ pub struct ServerShared {
 
 #[derive(Default)]
 pub struct ServerState {
-    /// viewer id -> viewer info
+    /// viewer id -> active viewer info
     pub viewers: HashMap<String, ViewerSession>,
+    /// disconnect events drained by the UI thread
+    pub disconnected: Vec<DisconnectedEvent>,
     pub running: bool,
     pub last_frame_seq: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct DisconnectedEvent {
+    pub client_id: String,
+    pub description: String,
+    pub os: String,
+    pub ip: String,
+    pub connected_at: String,
+    pub disconnected_at: String,
+    pub reason: String,
 }
 
 #[derive(Clone)]
@@ -303,11 +439,17 @@ pub struct ViewerSession {
     pub description: String,
     pub os: String,
     pub ip: String,
+    pub remote_addr: String,
+    pub local_addr: String,
+    pub width: u32,
+    pub height: u32,
     pub connected_at: String,
     pub frames: u64,
     pub bytes: u64,
+    pub bits_per_sec: u64,
+    pub fps: f32,
     pub latency_ms: f32,
-    pub last_seen: std::time::Instant,
+    pub last_seen: Instant,
 }
 
 impl Default for ViewerSession {
@@ -317,20 +459,26 @@ impl Default for ViewerSession {
             description: String::new(),
             os: String::new(),
             ip: String::new(),
+            remote_addr: String::new(),
+            local_addr: String::new(),
+            width: 0,
+            height: 0,
             connected_at: String::new(),
             frames: 0,
             bytes: 0,
+            bits_per_sec: 0,
+            fps: 0.0,
             latency_ms: 0.0,
-            last_seen: std::time::Instant::now(),
+            last_seen: Instant::now(),
         }
     }
 }
+
 pub struct ServerHandle {
     pub shared: ServerShared,
     pub stop: Arc<AtomicU64>,
     pub discovery: Arc<AtomicU64>,
-    /// 1 while the server is ON and accepting viewers, 0 while it is OFF
-    /// (connections are refused with a clear message).
+    /// 1 while the server is ON and accepting viewers, 0 while it is OFF.
     pub online: Arc<AtomicU64>,
     /// 1 when password protection/encryption is ON, 0 when viewers may join
     /// without entering the 8-character password.
@@ -343,6 +491,9 @@ pub struct ServerHandle {
 impl ServerHandle {
     pub fn stop(&self) {
         self.stop.store(1, Ordering::Relaxed);
+        self.online.store(0, Ordering::Relaxed);
+        let mut s = self.shared.inner.lock().unwrap();
+        s.running = false;
     }
     pub fn discovery_enabled(&self) -> bool {
         self.discovery.load(Ordering::Relaxed) == 1
@@ -363,15 +514,35 @@ impl ServerHandle {
     }
 }
 
-/// Start the TCP listener on port 28252 (blocking; run in a thread).
-pub fn start_server(shared: ServerShared, password: Arc<Mutex<String>>) -> Result<ServerHandle, String> {
+/// Start the TCP listener on port 28252 with default flags (used by integration tests).
+pub fn start_server(
+    shared: ServerShared,
+    password: Arc<Mutex<String>>,
+) -> Result<ServerHandle, String> {
+    start_server_with_config(shared, password, true, true, true)
+}
+
+/// Start the TCP listener with explicit initial server/auth/discovery flags so
+/// there is no startup window before the UI syncs persisted state.
+pub fn start_server_with_config(
+    shared: ServerShared,
+    password: Arc<Mutex<String>>,
+    initial_online: bool,
+    initial_require_password: bool,
+    initial_discovery: bool,
+) -> Result<ServerHandle, String> {
     let port = crate::protocol::tcp_port();
     let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))
         .map_err(|e| format!("bind {port}: {e}"))?;
     let stop = Arc::new(AtomicU64::new(0));
-    let discovery = Arc::new(AtomicU64::new(1));
-    let online = Arc::new(AtomicU64::new(1));
-    let require_password = Arc::new(AtomicU64::new(1));
+    let discovery = Arc::new(AtomicU64::new(if initial_discovery { 1 } else { 0 }));
+    let online = Arc::new(AtomicU64::new(if initial_online { 1 } else { 0 }));
+    let require_password = Arc::new(AtomicU64::new(if initial_require_password { 1 } else { 0 }));
+    {
+        let mut s = shared.inner.lock().unwrap();
+        s.running = true;
+    }
+
     let handle = ServerHandle {
         shared: shared.clone(),
         stop: stop.clone(),
@@ -381,9 +552,9 @@ pub fn start_server(shared: ServerShared, password: Arc<Mutex<String>>) -> Resul
         password: password.clone(),
     };
 
-    let seq = Arc::new(AtomicU64::new(0));
-    // The discovery thread needs its own Arc to the stop flag.
+    let broadcaster = Arc::new(FrameBroadcaster::new());
     let stop_discovery = stop.clone();
+
     thread::Builder::new()
         .name("display-console-server".into())
         .spawn(move || {
@@ -397,7 +568,7 @@ pub fn start_server(shared: ServerShared, password: Arc<Mutex<String>>) -> Resul
                         let shared = shared.clone();
                         let password = password.clone();
                         let stop = stop.clone();
-                        let seq = seq.clone();
+                        let broadcaster = broadcaster.clone();
                         let online = online.clone();
                         let require_password = require_password.clone();
                         thread::Builder::new()
@@ -408,7 +579,8 @@ pub fn start_server(shared: ServerShared, password: Arc<Mutex<String>>) -> Resul
                                     addr,
                                     shared,
                                     password,
-                                    seq,
+                                    broadcaster,
+                                    stop,
                                     online,
                                     require_password,
                                 ) {
@@ -423,10 +595,12 @@ pub fn start_server(shared: ServerShared, password: Arc<Mutex<String>>) -> Resul
                     Err(_) => break,
                 }
             }
+            let mut s = shared.inner.lock().unwrap();
+            s.running = false;
         })
         .map_err(|e| format!("spawn server: {e}"))?;
 
-    // Discovery broadcast thread: announce on a UDP port so a viewer on the LAN
+    // Discovery broadcast thread: announce on UDP so a viewer on the LAN
     // can find this console without typing an address.
     thread::Builder::new()
         .name("discovery".into())
@@ -445,7 +619,6 @@ pub fn start_server(shared: ServerShared, password: Arc<Mutex<String>>) -> Resul
 }
 
 fn announce() {
-    // Send one UDP datagram announcing the console's presence. Best-effort.
     use std::net::UdpSocket;
     let Ok(sock) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)) else {
         return;
@@ -457,7 +630,121 @@ fn announce() {
         primary_ipv4(),
         crate::protocol::tcp_port()
     );
-    let _ = sock.send_to(text.as_bytes(), SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), crate::protocol::DISCOVERY_PORT));
+    let _ = sock.send_to(
+        text.as_bytes(),
+        SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::BROADCAST),
+            crate::protocol::DISCOVERY_PORT,
+        ),
+    );
+    let _ = sock.send_to(
+        text.as_bytes(),
+        SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            crate::protocol::DISCOVERY_PORT,
+        ),
+    );
+}
+
+enum ReaderEvent {
+    Msg(Message),
+    Eof(String),
+}
+
+struct SessionGuard {
+    shared: ServerShared,
+    client_id: String,
+    description: String,
+    os: String,
+    ip: String,
+    connected_at: String,
+    reason: String,
+    active: bool,
+}
+
+impl Drop for SessionGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let mut s = self.shared.inner.lock().unwrap();
+        s.viewers.remove(&self.client_id);
+        s.disconnected.push(DisconnectedEvent {
+            client_id: self.client_id.clone(),
+            description: self.description.clone(),
+            os: self.os.clone(),
+            ip: self.ip.clone(),
+            connected_at: self.connected_at.clone(),
+            disconnected_at: now_stamp(),
+            reason: self.reason.clone(),
+        });
+    }
+}
+
+fn write_line(msg: &Message, w: &mut dyn Write) -> Result<(), String> {
+    w.write_all(&crate::protocol::encode(msg))
+        .map_err(|e| e.to_string())?;
+    w.flush().map_err(|e| e.to_string())
+}
+
+fn check_stop_or_rx(
+    stop: &AtomicU64,
+    online: &AtomicU64,
+    stream: &mut TcpStream,
+    rx: &mpsc::Receiver<ReaderEvent>,
+    sent_times: &VecDeque<(u64, Instant)>,
+    last_rtt_ms: &mut f32,
+    shared: &ServerShared,
+    cid: &str,
+    guard: &mut SessionGuard,
+) -> bool {
+    if stop.load(Ordering::Relaxed) != 0 || online.load(Ordering::Relaxed) == 0 {
+        let _ = write_line(
+            &Message::Bye {
+                reason: "Console server stopped.".to_string(),
+            },
+            stream,
+        );
+        guard.reason = "Disconnected properly".to_string();
+        return true;
+    }
+
+    while let Ok(evt) = rx.try_recv() {
+        match evt {
+            ReaderEvent::Msg(Message::Bye { .. }) => {
+                guard.reason = "Disconnected properly".to_string();
+                return true;
+            }
+            ReaderEvent::Eof(reason) => {
+                guard.reason = reason;
+                return true;
+            }
+            ReaderEvent::Msg(Message::Stats {
+                latency_ms,
+                frames_received,
+                bytes_received,
+                ack_seq,
+                ..
+            }) => {
+                if ack_seq > 0 {
+                    if let Some((_, sent_at)) = sent_times.iter().find(|(s, _)| *s == ack_seq) {
+                        *last_rtt_ms = sent_at.elapsed().as_secs_f32() * 1000.0;
+                    }
+                } else if latency_ms > 0.0 {
+                    *last_rtt_ms = latency_ms;
+                }
+                let mut s = shared.inner.lock().unwrap();
+                if let Some(v) = s.viewers.get_mut(cid) {
+                    v.latency_ms = *last_rtt_ms;
+                    v.frames = frames_received.max(v.frames);
+                    v.bytes = bytes_received.max(v.bytes);
+                    v.last_seen = Instant::now();
+                }
+            }
+            ReaderEvent::Msg(_) => {}
+        }
+    }
+    false
 }
 
 fn handle_connection(
@@ -465,54 +752,44 @@ fn handle_connection(
     addr: SocketAddr,
     shared: ServerShared,
     password: Arc<Mutex<String>>,
-    seq: Arc<AtomicU64>,
+    broadcaster: Arc<FrameBroadcaster>,
+    stop: Arc<AtomicU64>,
     online: Arc<AtomicU64>,
     require_password: Arc<AtomicU64>,
 ) -> Result<(), String> {
     // On Windows, accepted sockets inherit the listener's non-blocking mode;
-    // switch the connection back to blocking so the handshake reads work with
-    // the read timeout set above.
-    stream
-        .set_nonblocking(false)
-        .map_err(|e| e.to_string())?;
+    // switch to blocking with timeouts for the handshake.
+    stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(15)))
         .map_err(|e| e.to_string())?;
-    use std::io::{BufRead, BufReader, Write};
+    stream.set_nodelay(true).ok();
 
+    let local_addr_str = stream
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-    let mut viewer_id = String::new();
-
-    let mut write_line = |msg: &Message, w: &mut dyn Write| -> Result<(), String> {
-        w.write_all(&crate::protocol::encode(msg)).map_err(|e| e.to_string())?;
-        w.flush().map_err(|e| e.to_string())
-    };
 
     // Expect Hello.
     let mut first = String::new();
-    reader.read_line(&mut first).map_err(|e| format!("read hello: {e}"))?;
-    let hello: Message = crate::protocol::decode(first.trim())
-        .ok_or_else(|| "bad hello".to_string())?;
+    reader
+        .read_line(&mut first)
+        .map_err(|e| format!("read hello: {e}"))?;
+    let hello: Message =
+        crate::protocol::decode(first.trim()).ok_or_else(|| "bad hello".to_string())?;
     let (cid, desc, os) = match hello {
-        Message::Hello { client_id, description, os, .. } => (client_id, description, os),
+        Message::Hello {
+            client_id,
+            description,
+            os,
+            ..
+        } => (client_id, description, os),
         _ => return Err("expected hello".to_string()),
     };
-    viewer_id = cid.clone();
-    {
-        let mut s = shared.inner.lock().unwrap();
-        let ip = addr.ip().to_string();
-        s.viewers.entry(cid.clone()).or_default();
-        let v = s.viewers.get_mut(&cid).unwrap();
-        v.client_id = cid.clone();
-        v.description = desc.clone();
-        v.os = os.clone();
-        v.ip = ip;
-        v.connected_at = now_stamp();
-        v.last_seen = std::time::Instant::now();
-    }
 
     let salt = format!("{:x}", uuid::Uuid::new_v4().simple());
     write_line(
@@ -527,16 +804,18 @@ fn handle_connection(
 
     // Expect Auth.
     let mut auth_line = String::new();
-    reader.read_line(&mut auth_line).map_err(|e| format!("read auth: {e}"))?;
-    let auth: Message = crate::protocol::decode(auth_line.trim())
-        .ok_or_else(|| "bad auth".to_string())?;
+    reader
+        .read_line(&mut auth_line)
+        .map_err(|e| format!("read auth: {e}"))?;
+    let auth: Message =
+        crate::protocol::decode(auth_line.trim()).ok_or_else(|| "bad auth".to_string())?;
     let provided = match auth {
         Message::Auth { proof } => proof,
         _ => return Err("expected auth".to_string()),
     };
     let pw = password.lock().unwrap().clone();
     let expected = proof(&salt, &pw);
-    let server_is_on = online.load(Ordering::Relaxed) == 1;
+    let server_is_on = online.load(Ordering::Relaxed) == 1 && stop.load(Ordering::Relaxed) == 0;
     let needs_password = require_password.load(Ordering::Relaxed) == 1;
     if !server_is_on {
         write_line(
@@ -544,31 +823,22 @@ fn handle_connection(
                 ok: false,
                 message: "The Console server is OFF. Turn the server ON on the Control page, then connect again."
                     .to_string(),
-                client_id: cid.clone(),
+                client_id: cid,
             },
             &mut stream,
         )?;
-        {
-            let mut s = shared.inner.lock().unwrap();
-            s.viewers.remove(&cid);
-        }
         return Err("server off".to_string());
     }
     if needs_password && provided != expected {
         write_line(
             &Message::AuthResult {
                 ok: false,
-                message:
-                    "Invalid encryption password. Copy the 8-character password shown on the Control page."
-                        .to_string(),
-                client_id: cid.clone(),
+                message: "Invalid encryption password. Copy the 8-character password shown on the Control page."
+                    .to_string(),
+                client_id: cid,
             },
             &mut stream,
         )?;
-        {
-            let mut s = shared.inner.lock().unwrap();
-            s.viewers.remove(&cid);
-        }
         return Err("auth failed".to_string());
     }
     write_line(
@@ -581,7 +851,7 @@ fn handle_connection(
     )?;
 
     // Session parameters.
-    let (w, h, fps) = session_geometry(&shared);
+    let (w, h, fps) = session_geometry();
     write_line(
         &Message::Session {
             wall_index: None,
@@ -592,110 +862,197 @@ fn handle_connection(
         &mut stream,
     )?;
 
-    // Stream frames until the client disconnects.
-    let mut frames_sent = 0u64;
-    loop {
-        // Send one frame.
-        let Ok(img) = capture_primary() else {
-            thread::sleep(Duration::from_millis(200));
-            continue;
-        };
-        let jpeg = jpeg_bytes(&img, 80);
-        let n = seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let b64 = base64_encode(&jpeg);
-        write_line(
-            &Message::Frame {
-                seq: n,
-                jpeg_b64: b64,
-            },
-            &mut stream,
-        )?;
-        frames_sent += 1;
-        {
-            let mut s = shared.inner.lock().unwrap();
-            if let Some(v) = s.viewers.get_mut(&cid) {
-                v.frames = frames_sent;
-                v.bytes += jpeg.len() as u64;
-                v.last_seen = std::time::Instant::now();
-            }
-        }
-
-        // Peek for a client message (heartbeat/bye) without blocking the stream.
-        let mut pending = String::new();
-        let got = read_line_nonblocking(&mut reader, &mut pending, Duration::from_millis(5));
-        if let Ok(true) = got {
-            if let Some(msg) = crate::protocol::decode(pending.trim()) {
-                match msg {
-                    Message::Bye { .. } => break,
-                    Message::Stats { latency_ms, frames_received, bytes_received, .. } => {
-                        let mut s = shared.inner.lock().unwrap();
-                        if let Some(v) = s.viewers.get_mut(&cid) {
-                            v.latency_ms = latency_ms;
-                            v.frames = frames_received.max(v.frames);
-                            v.bytes = bytes_received.max(v.bytes);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-
+    let ip = addr.ip().to_string();
+    let connected_at = now_stamp();
     {
         let mut s = shared.inner.lock().unwrap();
-        if let Some(v) = s.viewers.get_mut(&cid) {
-            v.frames = frames_sent;
+        let v = s.viewers.entry(cid.clone()).or_default();
+        v.client_id = cid.clone();
+        v.description = desc.clone();
+        v.os = os.clone();
+        v.ip = ip.clone();
+        v.remote_addr = addr.to_string();
+        v.local_addr = local_addr_str;
+        v.width = w;
+        v.height = h;
+        v.connected_at = connected_at.clone();
+        v.frames = 0;
+        v.bytes = 0;
+        v.bits_per_sec = 0;
+        v.fps = 0.0;
+        v.latency_ms = 0.0;
+        v.last_seen = Instant::now();
+    }
+
+    let mut guard = SessionGuard {
+        shared: shared.clone(),
+        client_id: cid.clone(),
+        description: desc,
+        os,
+        ip,
+        connected_at,
+        reason: "Error: Connection Loss".to_string(),
+        active: true,
+    };
+
+    // Dedicated non-stalling reader thread so the frame loop never blocks on recv().
+    let reader_stop = Arc::new(AtomicBool::new(false));
+    let reader_stop_bg = reader_stop.clone();
+    let _ = reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(500)));
+    let (rx_tx, rx) = mpsc::channel::<ReaderEvent>();
+    let reader_handle = thread::Builder::new()
+        .name("viewer-rx".into())
+        .spawn(move || {
+            let mut br = reader;
+            while !reader_stop_bg.load(Ordering::Relaxed) {
+                let mut line = String::new();
+                match br.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = rx_tx.send(ReaderEvent::Eof("Error: Connection Loss".to_string()));
+                        break;
+                    }
+                    Ok(_) => {
+                        if let Some(msg) = crate::protocol::decode(line.trim()) {
+                            let is_bye = matches!(msg, Message::Bye { .. });
+                            if rx_tx.send(ReaderEvent::Msg(msg)).is_err() || is_bye {
+                                break;
+                            }
+                        }
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut =>
+                    {
+                        continue;
+                    }
+                    Err(_) => {
+                        let _ = rx_tx.send(ReaderEvent::Eof("Error: Connection Loss".to_string()));
+                        break;
+                    }
+                }
+            }
+        })
+        .ok();
+
+    let mut frames_sent = 0u64;
+    let mut total_bytes = 0u64;
+    let mut last_seq = 0u64;
+    let mut last_rtt_ms = 0.0f32;
+    let mut sent_times: VecDeque<(u64, Instant)> = VecDeque::with_capacity(128);
+    let mut win_start = Instant::now();
+    let mut win_bytes = 0u64;
+    let mut win_frames = 0u64;
+    let mut current_bps = 0u64;
+    let mut current_fps = 0.0f32;
+
+    loop {
+        if check_stop_or_rx(
+            &stop,
+            &online,
+            &mut stream,
+            &rx,
+            &sent_times,
+            &mut last_rtt_ms,
+            &shared,
+            &cid,
+            &mut guard,
+        ) {
+            break;
         }
+
+        let frame_start = Instant::now();
+        let Ok((seq, fw, fh, jpeg_len, b64)) = broadcaster.next_frame(last_seq) else {
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        last_seq = seq;
+
+        if check_stop_or_rx(
+            &stop,
+            &online,
+            &mut stream,
+            &rx,
+            &sent_times,
+            &mut last_rtt_ms,
+            &shared,
+            &cid,
+            &mut guard,
+        ) {
+            break;
+        }
+
+        if sent_times.len() >= 128 {
+            sent_times.pop_front();
+        }
+        sent_times.push_back((seq, Instant::now()));
+
+        if let Err(e) = write_line(
+            &Message::Frame {
+                seq,
+                jpeg_b64: (*b64).clone(),
+                rtt_ms: last_rtt_ms,
+            },
+            &mut stream,
+        ) {
+            guard.reason = "Error: Connection Loss".to_string();
+            drop(guard);
+            reader_stop.store(true, Ordering::Relaxed);
+            let _ = stream.shutdown(Shutdown::Both);
+            if let Some(jh) = reader_handle {
+                let _ = jh.join();
+            }
+            return Err(e);
+        }
+
+        frames_sent += 1;
+        total_bytes += jpeg_len as u64;
+        win_frames += 1;
+        win_bytes += jpeg_len as u64;
+        let win_elapsed = win_start.elapsed().as_secs_f32();
+        if win_elapsed >= 1.0 {
+            current_bps = ((win_bytes as f64 * 8.0) / win_elapsed as f64) as u64;
+            current_fps = win_frames as f32 / win_elapsed;
+            win_start = Instant::now();
+            win_bytes = 0;
+            win_frames = 0;
+        } else if current_bps == 0 && win_elapsed > 0.05 {
+            current_bps = ((win_bytes as f64 * 8.0) / win_elapsed as f64) as u64;
+            current_fps = win_frames as f32 / win_elapsed;
+        }
+
+        {
+            let mut s = shared.inner.lock().unwrap();
+            s.last_frame_seq = seq;
+            if let Some(v) = s.viewers.get_mut(&cid) {
+                v.width = fw;
+                v.height = fh;
+                v.frames = frames_sent;
+                v.bytes = total_bytes;
+                v.bits_per_sec = current_bps;
+                v.fps = current_fps;
+                v.last_seen = Instant::now();
+            }
+        }
+
+        let target = Duration::from_millis(33);
+        let used = frame_start.elapsed();
+        if used < target {
+            thread::sleep(target - used);
+        }
+    }
+
+    drop(guard);
+    reader_stop.store(true, Ordering::Relaxed);
+    let _ = stream.shutdown(Shutdown::Both);
+    if let Some(jh) = reader_handle {
+        let _ = jh.join();
     }
     Ok(())
 }
 
-fn read_line_nonblocking(
-    reader: &mut impl BufRead,
-    buf: &mut String,
-    timeout: Duration,
-) -> Result<bool, String> {
-    let start = std::time::Instant::now();
-    loop {
-        match reader.fill_buf() {
-            Ok(available) if !available.is_empty() => {
-                // consume what we can, up to a newline
-                let n = available.iter().position(|&b| b == b'\n');
-                let take = n.map(|i| i + 1).unwrap_or(available.len());
-                buf.push_str(&String::from_utf8_lossy(&available[..take]));
-                let taken = available[..take].to_vec();
-                reader.consume(take);
-                if n.is_some() {
-                    return Ok(true);
-                }
-                if start.elapsed() >= timeout {
-                    return Ok(false);
-                }
-            }
-            Ok(_) => {
-                if start.elapsed() >= timeout {
-                    return Ok(false);
-                }
-                thread::sleep(Duration::from_millis(2));
-            }
-            Err(e) => {
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut
-                {
-                    if start.elapsed() >= timeout {
-                        return Ok(false);
-                    }
-                    thread::sleep(Duration::from_millis(2));
-                } else {
-                    return Err(e.to_string());
-                }
-            }
-        }
-    }
-}
-
-fn session_geometry(shared: &ServerShared) -> (u32, u32, u32) {
+fn session_geometry() -> (u32, u32, u32) {
     let (w, h) = primary_resolution();
     (w, h, 30)
 }
@@ -728,16 +1085,21 @@ pub fn primary_resolution() -> (u32, u32) {
     (1920, 1080)
 }
 
-/// Encode an RGBA image as JPEG bytes.
+/// Encode an RGBA image as JPEG bytes without cloning the full RGBA buffer.
 pub fn jpeg_bytes(img: &image::RgbaImage, quality: u8) -> Vec<u8> {
-    let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+    let (w, h) = (img.width(), img.height());
+    let raw = img.as_raw();
+    let mut rgb = vec![0u8; (w as usize) * (h as usize) * 3];
+    for (src, dst) in raw.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+        dst.copy_from_slice(&src[..3]);
+    }
     let mut out = Vec::new();
     let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-    let _ = enc.encode_image(&rgb);
+    let _ = enc.encode(&rgb, w, h, image::ExtendedColorType::Rgb8);
     out
 }
 
-/// Minimal base64 encoder (no external dep needed for our frames).
+/// Minimal base64 encoder.
 pub fn base64_encode(data: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
@@ -787,4 +1149,63 @@ pub fn base64_decode(s: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_update_payload_handles_text_and_github_json() {
+        assert_eq!(parse_update_payload("1.0.0\n", "1.0.0"), None);
+        assert_eq!(parse_update_payload("0.9.5\n", "1.0.0"), None);
+        assert_eq!(
+            parse_update_payload("1.2.0\n", "1.0.0"),
+            Some((
+                "1.2.0".to_string(),
+                format!("{RELEASES_PAGE_URL}/tag/v1.2.0")
+            ))
+        );
+        let gh = r#"{"tag_name":"v1.3.4","html_url":"https://github.com/abazion6-maker/display-console/releases/tag/v1.3.4"}"#;
+        assert_eq!(
+            parse_update_payload(gh, "1.0.0"),
+            Some((
+                "1.3.4".to_string(),
+                "https://github.com/abazion6-maker/display-console/releases/tag/v1.3.4"
+                    .to_string()
+            ))
+        );
+        assert_eq!(parse_update_payload(gh, "v1.3.4"), None);
+    }
+
+    #[test]
+    fn update_check_reads_http_version_endpoint() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let body = "1.1.0\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let url = format!("http://127.0.0.1:{port}/version.txt");
+        let res = update_check(&url, "1.0.0").expect("http update check");
+        handle.join().ok();
+        assert_eq!(
+            res,
+            Some((
+                "1.1.0".to_string(),
+                format!("{RELEASES_PAGE_URL}/tag/v1.1.0")
+            ))
+        );
+    }
 }

@@ -123,7 +123,7 @@
                     android:paddingTop="9dp"
                     android:paddingBottom="9dp"
                     android:textSize="12.5sp"
-                    android:text="Ready. Scan for consoles to find your PC." />
+                    android:text="Ready. Scan for HKM consoles to find your PC." />
 
                 <!-- Scan row -->
                 <LinearLayout
@@ -211,7 +211,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="5dp"
-                    android:text="Use the address shown on the Console's &quot;Connect a Viewer&quot; page if this PC isn't listed. You can also add :port."
+                    android:text="Use the address shown on HKM DISPLAY CONSOLE's &quot;Connect a Viewer&quot; page if this PC isn't listed. You can also add :port."
                     android:textColor="@color/text_muted"
                     android:textSize="10.5sp" />
 
@@ -308,7 +308,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginLeft="9dp"
                             android:layout_marginStart="9dp"
-                            android:text="8 hex chars from the Console"
+                            android:text="8 hex chars from HKM Console"
                             android:textColor="@color/text_muted"
                             android:textSize="10.5sp" />
                     </LinearLayout>
@@ -341,7 +341,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:text="How it works: 1) Make sure the Console's server is ON. 2) Scan and pick this PC, or type its address above. 3) Enter the password only if password protection is ON in the Console, then click Connect."
+                    android:text="How it works: 1) Make sure HKM DISPLAY CONSOLE's server is ON. 2) Scan and pick this PC, or type its address above. 3) Enter the password only if password protection is ON in HKM Console, then click Connect."
                     android:textColor="@color/text_muted"
                     android:textSize="11sp"
                     android:lineSpacingExtra="2dp" />
@@ -350,7 +350,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="Tip: the phone and the PC must be on the same Wi-Fi or hotspot network. The address to type is shown on the Console's Connect a Viewer page."
+                    android:text="Tip: the phone and the PC must be on the same Wi-Fi or hotspot network. The address to type is shown on HKM Console's Connect a Viewer page."
                     android:textColor="@color/text_muted"
                     android:textSize="11sp"
                     android:lineSpacingExtra="2dp" />

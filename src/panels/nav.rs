@@ -1,286 +1,443 @@
 use crate::model::*;
 use crate::theme::*;
+use crate::widgets::*;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Pos2, Rect, RichText,
+    Sense, Stroke, Ui, Vec2,
 };
 
 pub fn ui(ui: &mut Ui, state: &mut State) {
-    ui.add_space(2.0);
+    ui.add_space(4.0);
 
-    // Control (root leaf)
-    if nav_leaf(ui, "CONTROL", state.page == Page::Control, true).clicked() {
+    nav_section_label(ui, "WORKSPACE");
+    if nav_item(
+        ui,
+        "Dashboard & Control",
+        NavIcon::Control,
+        state.page == Page::Control,
+        None,
+    )
+    .clicked()
+    {
         state.page = Page::Control;
     }
-    ui.add_space(2.0);
-
-    // Connect a Viewer (setup guide)
-    if nav_leaf(
+    if nav_item(
         ui,
-        "Connect a Viewer",
+        "Connect Viewer",
+        NavIcon::Link,
         state.page == Page::ConnectViewer,
-        false,
+        None,
     )
     .clicked()
     {
         state.page = Page::ConnectViewer;
     }
-    ui.add_space(2.0);
 
-    // COMMUNICATION INTERFACES
-    if nav_group(ui, "COMMUNICATION INTERFACES", NavGroup::Comm, state) {
-        if state.expanded.contains(&NavGroup::Comm) {
-            if nav_leaf(
-                ui,
-                "LAN Network Adapters",
-                state.page == Page::Interfaces(InterfaceTab::Lan),
-                false,
-            )
-            .clicked()
-            {
-                state.page = Page::Interfaces(InterfaceTab::Lan);
-            }
-            if nav_leaf(
-                ui,
-                "USB Cable Driver Android",
-                state.page == Page::Interfaces(InterfaceTab::Android),
-                false,
-            )
-            .clicked()
-            {
-                state.page = Page::Interfaces(InterfaceTab::Android);
-            }
-            if nav_leaf(
-                ui,
-                "USB Cable Driver iOS",
-                state.page == Page::Interfaces(InterfaceTab::Ios),
-                false,
-            )
-            .clicked()
-            {
-                state.page = Page::Interfaces(InterfaceTab::Ios);
-            }
+    ui.add_space(10.0);
+    nav_section_label(ui, "CHANNELS & SCREENS");
+    let active_ch_badge = if !state.server_on {
+        Some(("OFF".to_string(), TEXT_MUTED))
+    } else if state.lan_enabled {
+        Some(("LAN".to_string(), ACCENT_BRIGHT))
+    } else {
+        Some(("PAUSE".to_string(), WARN))
+    };
+    let on_interfaces = matches!(state.page, Page::Interfaces(_));
+    if nav_item(
+        ui,
+        "Network & USB",
+        NavIcon::Network,
+        on_interfaces,
+        active_ch_badge,
+    )
+    .clicked()
+    {
+        if !on_interfaces {
+            state.page = Page::Interfaces(InterfaceTab::Lan);
         }
     }
-    ui.add_space(2.0);
-
-    // CONNECTIONS
-    if nav_group(ui, "CONNECTIONS", NavGroup::Conn, state) {
-        if state.expanded.contains(&NavGroup::Conn) {
-            let filters = [
-                ("USB", ConnFilter::Usb),
-                ("Local Area Network", ConnFilter::Lan),
-                ("Disconnected (previous)", ConnFilter::Disconnected),
-            ];
-            for (label, f) in filters {
-                let selected = state.page == Page::Connections
-                    && state.conn_tab == ConnTab::Root
-                    && state.conn_filter == f;
-                if nav_leaf(ui, label, selected, false).clicked() {
-                    state.page = Page::Connections;
-                    state.conn_tab = ConnTab::Root;
-                    state.conn_filter = f;
-                }
-            }
-        }
-    }
-    ui.add_space(2.0);
-
-    // VIDEOWALL
-    if nav_group(ui, "VIDEOWALL", NavGroup::Videowall, state) {
-        if state.expanded.contains(&NavGroup::Videowall) {
-            let wall_ids: Vec<u32> = state.walls.keys().copied().collect();
-            for idx in wall_ids {
-                let selected = state.page == Page::Videowall && state.selected_wall == Some(idx);
-                if nav_leaf(ui, &format!("Video Wall {}", idx), selected, false).clicked() {
-                    state.page = Page::Videowall;
-                    state.selected_wall = Some(idx);
-                    state.ensure_wall_edit();
-                }
-            }
-            let selected = state.page == Page::Videowall && state.selected_wall.is_none();
-            if nav_leaf(ui, "Unassigned", selected, false).clicked() {
-                state.page = Page::Videowall;
-                state.selected_wall = None;
-                state.wall_edit = None;
-            }
-        }
-    }
-    ui.add_space(2.0);
-
-    // DIAGNOSTICS
-    if nav_group(ui, "DIAGNOSTICS", NavGroup::Diag, state) {
-        if state.expanded.contains(&NavGroup::Diag) {
-            let entries = [
-                ("Incompatible Software Products", Page::Incompatible),
-                ("System Information", Page::SystemInfo),
-                ("Security Software Products Installed", Page::Security),
-                ("Troubleshoot", Page::Troubleshoot),
-            ];
-            for (label, page) in entries {
-                if nav_leaf(ui, label, state.page == page, false).clicked() {
-                    state.page = page;
-                }
-            }
-        }
+    if on_interfaces {
+        sub_item(
+            ui,
+            "LAN & Wi-Fi",
+            state.page == Page::Interfaces(InterfaceTab::Lan),
+            state.lan_enabled && state.server_on,
+        )
+        .then(|| state.page = Page::Interfaces(InterfaceTab::Lan));
+        sub_item(
+            ui,
+            "Android USB",
+            state.page == Page::Interfaces(InterfaceTab::Android),
+            state.effective_usb_android_enabled(),
+        )
+        .then(|| state.page = Page::Interfaces(InterfaceTab::Android));
+        sub_item(
+            ui,
+            "iOS USB",
+            state.page == Page::Interfaces(InterfaceTab::Ios),
+            state.effective_usb_ios_enabled(),
+        )
+        .then(|| state.page = Page::Interfaces(InterfaceTab::Ios));
     }
 
-    ui.add_space(8.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, BORDER_SOFT);
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 8.0), Sense::hover());
-        ui.painter().circle_filled(dot_rect.center(), 3.5, ACCENT);
-        ui.label(
-            RichText::new("Local simulation · live viewer link on port 28252")
-                .size(9.5)
-                .color(TEXT_MUTED),
-        );
-    });
+    let conn_count = state.connected_count();
+    let conn_badge = if conn_count > 0 {
+        Some((conn_count.to_string(), ACCENT_BRIGHT))
+    } else if !state.clients.is_empty() {
+        Some((state.clients.len().to_string(), TEXT_MUTED))
+    } else {
+        None
+    };
+    if nav_item(
+        ui,
+        "Devices & Sessions",
+        NavIcon::Devices,
+        state.page == Page::Connections,
+        conn_badge,
+    )
+    .clicked()
+    {
+        state.page = Page::Connections;
+    }
+
+    let wall_badge = if state.effective_videowall_enabled() {
+        Some(("ON".to_string(), ACCENT_BRIGHT))
+    } else {
+        Some((format!("{}W", state.walls.len()), TEXT_MUTED))
+    };
+    if nav_item(
+        ui,
+        "Video Wall Studio",
+        NavIcon::Wall,
+        state.page == Page::Videowall,
+        wall_badge,
+    )
+    .clicked()
+    {
+        state.page = Page::Videowall;
+    }
+
+    ui.add_space(10.0);
+    nav_section_label(ui, "SYSTEM & HEALTH");
+    let on_diag = matches!(
+        state.page,
+        Page::Diagnostics | Page::SystemInfo | Page::Incompatible | Page::Security
+    );
+    let diag_badge = if state.diagnostic_on {
+        Some(("REC".to_string(), WARN))
+    } else {
+        None
+    };
+    if nav_item(ui, "Diagnostics & Logs", NavIcon::Diag, on_diag, diag_badge).clicked() {
+        if !on_diag {
+            state.page = Page::Diagnostics;
+        }
+    }
+    if on_diag {
+        sub_item(
+            ui,
+            "Runtime Capture",
+            state.page == Page::Diagnostics,
+            state.diagnostic_on,
+        )
+        .then(|| state.page = Page::Diagnostics);
+        sub_item(
+            ui,
+            "System Info",
+            state.page == Page::SystemInfo,
+            true,
+        )
+        .then(|| state.page = Page::SystemInfo);
+        sub_item(
+            ui,
+            "Incompatible Apps",
+            state.page == Page::Incompatible,
+            !state.incompatible_flags.iter().any(|&f| f),
+        )
+        .then(|| state.page = Page::Incompatible);
+        sub_item(
+            ui,
+            "Security Software",
+            state.page == Page::Security,
+            true,
+        )
+        .then(|| state.page = Page::Security);
+    }
+
+    if nav_item(
+        ui,
+        "Health Check",
+        NavIcon::Shield,
+        state.page == Page::Troubleshoot,
+        None,
+    )
+    .clicked()
+    {
+        state.page = Page::Troubleshoot;
+    }
+
+    ui.add_space(14.0);
+    let ip = crate::backend::primary_ipv4();
+    let port = active_tcp_port();
+    Frame::NONE
+        .fill(BG_CARD_SOFT)
+        .stroke(Stroke::new(
+            1.0_f32,
+            if state.effective_server_running() && state.server_link_error.is_none() {
+                BORDER
+            } else {
+                BORDER_SOFT
+            },
+        ))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_width((ui.available_width() - 1.0).max(0.0));
+            ui.horizontal(|ui| {
+                pulse_dot(
+                    ui,
+                    if state.server_link_error.is_some() {
+                        WARN
+                    } else if state.effective_server_running() {
+                        ACCENT_BRIGHT
+                    } else {
+                        TEXT_MUTED
+                    },
+                    state.effective_server_running() && state.server_link_error.is_none(),
+                );
+                ui.label(
+                    RichText::new(if state.server_link_error.is_some() {
+                        "Port Conflict"
+                    } else if state.effective_server_running() {
+                        "Endpoint Ready"
+                    } else {
+                        "Sharing Paused"
+                    })
+                    .size(11.5)
+                    .strong()
+                    .color(TEXT_TITLE),
+                );
+            });
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("{ip}:{port}"))
+                    .size(12.0)
+                    .monospace()
+                    .color(ACCENT_BRIGHT),
+            );
+            ui.label(
+                RichText::new(if state.encryption_enabled {
+                    format!("Code: {}", state.password)
+                } else {
+                    "Open LAN (no password)".to_string()
+                })
+                .size(10.5)
+                .color(TEXT_SECONDARY),
+            );
+        });
 }
 
-fn nav_group(ui: &mut Ui, label: &str, group: NavGroup, state: &mut State) -> bool {
-    let open = state.expanded.contains(&group);
-    let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
-    if resp.clicked() {
-        if open {
-            state.expanded.remove(&group);
+#[derive(Clone, Copy)]
+enum NavIcon {
+    Control,
+    Link,
+    Network,
+    Devices,
+    Wall,
+    Diag,
+    Shield,
+}
+
+fn nav_section_label(ui: &mut Ui, label: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(RichText::new(label).size(10.0).strong().color(TEXT_MUTED));
+    });
+    ui.add_space(3.0);
+}
+
+fn sub_item(ui: &mut Ui, label: &str, selected: bool, active: bool) -> bool {
+    let available = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(available, 25.0), Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(
+            rect.shrink2(Vec2::new(6.0, 1.0)),
+            CornerRadius::same(6),
+            Color32::from_rgb(19, 44, 84),
+        );
+    } else if resp.hovered() {
+        p.rect_filled(
+            rect.shrink2(Vec2::new(6.0, 1.0)),
+            CornerRadius::same(6),
+            BG_CARD_SOFT,
+        );
+    }
+    p.circle_filled(
+        Pos2::new(rect.left() + 26.0, rect.center().y),
+        2.5,
+        if selected {
+            ACCENT_BRIGHT
+        } else if active {
+            NAV_ROOT
         } else {
-            state.expanded.insert(group);
-        }
-    }
-    let painter = ui.painter();
-    if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(5), BG_CARD_SOFT);
-    }
-    // Root icon
-    paint_root_icon(painter, group, Pos2::new(rect.left() + 15.0, rect.center().y));
-    // Expand arrow
-    let cx = rect.left() + 31.0;
-    let cy = rect.center().y;
-    let color = NAV_ROOT;
-    if open {
-        painter.add(Shape::convex_polygon(
-            vec![
-                Pos2::new(cx - 4.0, cy - 2.0),
-                Pos2::new(cx + 4.0, cy - 2.0),
-                Pos2::new(cx, cy + 3.0),
-            ],
-            color,
-            Stroke::NONE,
-        ));
-    } else {
-        painter.add(Shape::convex_polygon(
-            vec![
-                Pos2::new(cx - 2.0, cy - 4.0),
-                Pos2::new(cx - 2.0, cy + 4.0),
-                Pos2::new(cx + 3.0, cy),
-            ],
-            color,
-            Stroke::NONE,
-        ));
-    }
-    painter.text(
-        Pos2::new(rect.left() + 40.0, cy),
+            TEXT_MUTED
+        },
+    );
+    p.text(
+        Pos2::new(rect.left() + 36.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::new(13.5, egui::FontFamily::Proportional),
-        Color32::from_rgb(168, 220, 180),
+        FontId::new(11.5, egui::FontFamily::Proportional),
+        if selected { Color32::WHITE } else { TEXT_SECONDARY },
     );
-    true
+    resp.clicked()
 }
 
-fn nav_leaf(ui: &mut Ui, label: &str, selected: bool, is_root: bool) -> egui::Response {
+fn nav_item(
+    ui: &mut Ui,
+    label: &str,
+    icon: NavIcon,
+    selected: bool,
+    badge: Option<(String, Color32)>,
+) -> egui::Response {
     let available = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(available, 26.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(available, 32.0), Sense::click());
+    let anim = ui
+        .ctx()
+        .animate_bool_with_time(resp.id, selected, 0.16);
     let painter = ui.painter();
-    let bg = if selected {
-        Color32::from_rgb(20, 78, 33)
+    if selected || anim > 0.02 {
+        let fill = Color32::from_rgba_unmultiplied(37, 99, 235, (52.0 * anim).max(16.0) as u8);
+        painter.rect_filled(rect, CornerRadius::same(8), fill);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            Stroke::new(
+                1.0_f32,
+                Color32::from_rgba_unmultiplied(56, 189, 248, (150.0 * anim) as u8),
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let bar_h = (rect.height() - 12.0) * anim;
+        let bar = Rect::from_center_size(
+            Pos2::new(rect.left() + 3.0, rect.center().y),
+            Vec2::new(3.2, bar_h.max(4.0)),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), ACCENT_BRIGHT);
     } else if resp.hovered() {
-        BG_CARD_SOFT
-    } else {
-        Color32::TRANSPARENT
-    };
-    if bg != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(5), bg);
+        painter.rect_filled(rect, CornerRadius::same(8), BG_CARD_SOFT);
     }
-    if selected {
-        let bar = Rect::from_min_size(rect.min + egui::vec2(0.0, 5.0), Vec2::new(3.0, rect.height() - 10.0));
-        painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
-    }
-    let (text, indent, size, color): (String, f32, f32, Color32) = if is_root {
-        (
-            label.to_string(),
-            10.0,
-            15.0,
-            if selected { Color32::WHITE } else { NAV_ROOT },
-        )
+
+    let fg = if selected {
+        Color32::WHITE
+    } else if resp.hovered() {
+        TEXT_TITLE
     } else {
-        (
-            label.to_string(),
-            26.0,
-            12.0,
-            if selected { Color32::WHITE } else { TEXT_PRIMARY },
-        )
+        TEXT_PRIMARY
     };
-    painter.text(
-        Pos2::new(rect.left() + indent, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        FontId::new(size, egui::FontFamily::Proportional),
-        color,
+    let icon_color = if selected { ACCENT_BRIGHT } else { NAV_ROOT };
+    draw_icon(
+        painter,
+        icon,
+        Pos2::new(rect.left() + 18.0, rect.center().y),
+        icon_color,
     );
+    painter.text(
+        Pos2::new(rect.left() + 34.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::new(13.0, egui::FontFamily::Proportional),
+        fg,
+    );
+
+    if let Some((text, color)) = badge {
+        let pill_rect = Rect::from_center_size(
+            Pos2::new(rect.right() - 22.0, rect.center().y),
+            Vec2::new(34.0, 17.0),
+        );
+        painter.rect_filled(
+            pill_rect,
+            CornerRadius::same(8),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 32),
+        );
+        painter.text(
+            pill_rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::new(9.5, egui::FontFamily::Monospace),
+            color,
+        );
+    }
+    let _ = (Align::Center, Layout::default());
     resp
 }
 
-fn paint_root_icon(painter: &egui::Painter, group: NavGroup, c: Pos2) {
-    let color = NAV_ROOT;
-    match group {
-        NavGroup::Comm => {
-            // Network: two stacked nodes with a link
-            painter.rect_stroke(
-                Rect::from_center_size(c + Vec2::new(0.0, -4.0), Vec2::new(12.0, 6.0)),
-                CornerRadius::same(1),
-                Stroke::new(1.4, color),
+fn draw_icon(p: &egui::Painter, icon: NavIcon, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.5_f32, color);
+    match icon {
+        NavIcon::Control => {
+            p.rect_stroke(
+                Rect::from_center_size(c, Vec2::new(13.0, 10.0)),
+                CornerRadius::same(2),
+                s,
                 egui::StrokeKind::Inside,
             );
-            painter.rect_stroke(
-                Rect::from_center_size(c + Vec2::new(0.0, 4.0), Vec2::new(12.0, 6.0)),
+            p.circle_filled(c, 2.0, color);
+        }
+        NavIcon::Link => {
+            p.circle_stroke(c + Vec2::new(-3.0, 0.0), 3.2, s);
+            p.circle_stroke(c + Vec2::new(3.0, 0.0), 3.2, s);
+        }
+        NavIcon::Network => {
+            p.circle_filled(c + Vec2::new(0.0, 3.5), 1.8, color);
+            p.line_segment([c + Vec2::new(-5.0, 0.5), c + Vec2::new(0.0, -3.5)], s);
+            p.line_segment([c + Vec2::new(0.0, -3.5), c + Vec2::new(5.0, 0.5)], s);
+        }
+        NavIcon::Devices => {
+            p.rect_stroke(
+                Rect::from_center_size(c + Vec2::new(-2.0, -1.0), Vec2::new(9.0, 7.0)),
                 CornerRadius::same(1),
-                Stroke::new(1.4, color),
+                s,
                 egui::StrokeKind::Inside,
             );
-            painter.line_segment(
-                [c + Vec2::new(-3.0, -1.0), c + Vec2::new(3.0, 1.0)],
-                Stroke::new(1.2, color),
+            p.rect_filled(
+                Rect::from_center_size(c + Vec2::new(4.0, 2.5), Vec2::new(5.0, 8.0)),
+                CornerRadius::same(1),
+                color,
             );
         }
-        NavGroup::Conn => {
-            // Plug: circle and stem
-            painter.circle_stroke(c + Vec2::new(0.0, -2.0), 4.0, Stroke::new(1.4, color));
-            painter.line_segment([c + Vec2::new(0.0, 2.0), c + Vec2::new(0.0, 7.0)], Stroke::new(1.6, color));
-            painter.line_segment([c + Vec2::new(-3.0, -5.0), c + Vec2::new(-3.0, -2.0)], Stroke::new(1.2, color));
-            painter.line_segment([c + Vec2::new(3.0, -5.0), c + Vec2::new(3.0, -2.0)], Stroke::new(1.2, color));
-        }
-        NavGroup::Videowall => {
-            // 2 x 2 grid
-            let s = 5.5;
-            for dx in [-1.0f32, 1.0] {
-                for dy in [-1.0f32, 1.0] {
-                    painter.rect_filled(
-                        Rect::from_center_size(c + Vec2::new(dx * 4.0, dy * 4.0), Vec2::new(s, s)),
+        NavIcon::Wall => {
+            for dx in [-3.4_f32, 3.4_f32] {
+                for dy in [-3.0_f32, 3.0_f32] {
+                    p.rect_filled(
+                        Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::new(5.0, 4.2)),
                         CornerRadius::same(1),
                         color,
                     );
                 }
             }
         }
-        NavGroup::Diag => {
-            // Stethoscope-ish: ring + dot + tail
-            painter.circle_stroke(c + Vec2::new(0.0, -2.0), 4.5, Stroke::new(1.4, color));
-            painter.circle_filled(c + Vec2::new(0.0, -2.0), 1.5, color);
-            painter.line_segment([c + Vec2::new(2.5, 2.0), c + Vec2::new(4.5, 6.0)], Stroke::new(1.5, color));
+        NavIcon::Diag => {
+            p.line_segment([c + Vec2::new(-6.0, 1.0), c + Vec2::new(-2.5, 1.0)], s);
+            p.line_segment([c + Vec2::new(-2.5, 1.0), c + Vec2::new(-0.5, -4.5)], s);
+            p.line_segment([c + Vec2::new(-0.5, -4.5), c + Vec2::new(2.0, 4.5)], s);
+            p.line_segment([c + Vec2::new(2.0, 4.5), c + Vec2::new(4.0, 0.0)], s);
+            p.line_segment([c + Vec2::new(4.0, 0.0), c + Vec2::new(6.0, 0.0)], s);
+        }
+        NavIcon::Shield => {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    c + Vec2::new(0.0, -6.0),
+                    c + Vec2::new(5.0, -3.5),
+                    c + Vec2::new(4.0, 2.5),
+                    c + Vec2::new(0.0, 6.0),
+                    c + Vec2::new(-4.0, 2.5),
+                    c + Vec2::new(-5.0, -3.5),
+                ],
+                Color32::TRANSPARENT,
+                s,
+            ));
         }
     }
 }

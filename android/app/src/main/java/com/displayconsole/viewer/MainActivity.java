@@ -1,5 +1,8 @@
 package com.displayconsole.viewer;
 
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
@@ -8,9 +11,7 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -24,43 +25,42 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Display Viewer for Android: discovers Display Consoles on the local network
- * or connects to a typed address, signs in with the optional 8-character
- * encryption password, and renders the streamed desktop frames.
+ * Display Viewer for Android: discovers HKM DISPLAY CONSOLE hosts on the local
+ * network or connects to a typed address, authenticates with the optional
+ * 8-character access code, and renders streamed desktop frames.
  */
 public class MainActivity extends Activity implements ViewerClient.Listener {
 
-    // Palette shared with the desktop Display Viewer (see src/theme.rs).
-    private static final int BG_MAIN = Color.parseColor("#041604");
-    private static final int BG_CARD = Color.parseColor("#08240C");
-    private static final int BG_CARD_SOFT = Color.parseColor("#061D09");
-    private static final int BORDER_SOFT = Color.parseColor("#144E1E");
-    private static final int ACCENT = Color.parseColor("#36B036");
-    private static final int ACCENT_BRIGHT = Color.parseColor("#6CBF82");
-    private static final int TEXT_PRIMARY = Color.parseColor("#E0EFE4");
-    private static final int TEXT_TITLE = Color.parseColor("#B5DCBE");
-    private static final int TEXT_SECONDARY = Color.parseColor("#B0B3B1");
-    private static final int TEXT_MUTED = Color.parseColor("#78927E");
-    private static final int WARN = Color.parseColor("#ECB852");
-    private static final int ERROR = Color.parseColor("#EE7063");
-    private static final int FAIL_FILL = Color.parseColor("#301412");
-    private static final int BUSY_FILL = Color.parseColor("#2E240E");
+    // HKM Cobalt & Midnight Slate Blue brand palette
+    private static final int BG_MAIN = Color.parseColor("#09111F");
+    private static final int BG_CARD = Color.parseColor("#0D192D");
+    private static final int BG_CARD_SOFT = Color.parseColor("#0B1526");
+    private static final int BORDER_SOFT = Color.parseColor("#1C3154");
+    private static final int ACCENT = Color.parseColor("#2563EB");
+    private static final int ACCENT_BRIGHT = Color.parseColor("#38BDF8");
+    private static final int TEXT_PRIMARY = Color.parseColor("#E8F0FE");
+    private static final int TEXT_TITLE = Color.parseColor("#BFDBFE");
+    private static final int TEXT_SECONDARY = Color.parseColor("#9AADC9");
+    private static final int TEXT_MUTED = Color.parseColor("#647694");
+    private static final int WARN = Color.parseColor("#F59E0B");
+    private static final int ERROR = Color.parseColor("#F87171");
+    private static final int FAIL_FILL = Color.parseColor("#34141A");
+    private static final int BUSY_FILL = Color.parseColor("#2A2210");
 
     private static final int STATE_IDLE = 0;
     private static final int STATE_BUSY = 1;
     private static final int STATE_STREAMING = 2;
     private static final int STATE_FAILED = 3;
 
-    private LinearLayout headerBar;
     private View statusDot;
     private TextView headerStatus;
     private ScrollView connectPanel;
@@ -83,6 +83,8 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private TextView streamStats;
     private Button streamDisconnectButton;
 
+    private ObjectAnimator pulseAnimator;
+
     private final ExecutorService networkPool = Executors.newCachedThreadPool();
     private final ExecutorService decodePool = Executors.newSingleThreadExecutor();
 
@@ -92,26 +94,23 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private boolean scanning;
     private volatile boolean streaming;
 
-    // Frame pipeline: network thread offers the newest JPEG, decode thread turns
-    // it into a Bitmap, intermediate frames are dropped when decoding is busy.
     private final Object frameLock = new Object();
     private byte[] pendingJpeg;
     private long pendingSeq;
+    private double pendingRttMs;
     private boolean decodeRunning;
     private final AtomicLong framesReceived = new AtomicLong();
     private final AtomicLong bytesReceived = new AtomicLong();
     private int sessionFps = 30;
-    private long connectedAtMs;
     private long lastUiStatsAt;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(Color.parseColor("#017828"));
+        getWindow().setStatusBarColor(Color.parseColor("#0F2752"));
         getWindow().setNavigationBarColor(BG_MAIN);
         setContentView(R.layout.activity_main);
 
-        headerBar = findViewById(R.id.headerBar);
         statusDot = findViewById(R.id.statusDot);
         headerStatus = findViewById(R.id.headerStatus);
         connectPanel = findViewById(R.id.connectPanel);
@@ -134,8 +133,8 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         streamStats = findViewById(R.id.streamStats);
         streamDisconnectButton = findViewById(R.id.streamDisconnectButton);
 
-        setHeaderPill(TEXT_MUTED, "Idle");
-        setBanner(STATE_IDLE, "Ready. Scan for consoles to find your PC.");
+        setHeaderPill(TEXT_MUTED, "Idle", false);
+        setBanner(STATE_IDLE, "Ready. Scan for HKM DISPLAY CONSOLE hosts on your LAN.");
 
         scanButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { scanConsoles(); }
@@ -172,16 +171,16 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         });
         streamImage.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                streamOverlay.setVisibility(streamOverlay.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                toggleOverlayAnimated();
             }
         });
 
-        // Match the desktop viewer's automatic first scan.
         scanConsoles();
     }
 
     @Override
     protected void onDestroy() {
+        stopPulse();
         if (client != null) client.stop();
         networkPool.shutdownNow();
         decodePool.shutdownNow();
@@ -197,9 +196,42 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         super.onBackPressed();
     }
 
-    // ------------------------------------------------------------------
-    // Visual helpers
-    // ------------------------------------------------------------------
+    private void toggleOverlayAnimated() {
+        if (streamOverlay.getVisibility() == View.VISIBLE) {
+            streamOverlay.animate().alpha(0f).setDuration(180).withEndAction(new Runnable() {
+                @Override public void run() {
+                    streamOverlay.setVisibility(View.GONE);
+                    streamOverlay.setAlpha(1f);
+                }
+            }).start();
+        } else {
+            streamOverlay.setAlpha(0f);
+            streamOverlay.setVisibility(View.VISIBLE);
+            streamOverlay.animate().alpha(1f).setDuration(180).start();
+        }
+    }
+
+    private void startPulse() {
+        if (pulseAnimator != null) return;
+        pulseAnimator = ObjectAnimator.ofPropertyValuesHolder(
+                statusDot,
+                PropertyValuesHolder.ofFloat(View.SCALE_X, 1.0f, 1.45f, 1.0f),
+                PropertyValuesHolder.ofFloat(View.SCALE_Y, 1.0f, 1.45f, 1.0f),
+                PropertyValuesHolder.ofFloat(View.ALPHA, 1.0f, 0.5f, 1.0f));
+        pulseAnimator.setDuration(1100);
+        pulseAnimator.setRepeatCount(ValueAnimator.INFINITE);
+        pulseAnimator.start();
+    }
+
+    private void stopPulse() {
+        if (pulseAnimator != null) {
+            pulseAnimator.cancel();
+            pulseAnimator = null;
+        }
+        statusDot.setScaleX(1.0f);
+        statusDot.setScaleY(1.0f);
+        statusDot.setAlpha(1.0f);
+    }
 
     private GradientDrawable rounded(int fill, int strokeColor, int strokeDp, float radiusDp) {
         GradientDrawable g = new GradientDrawable();
@@ -218,20 +250,20 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         statusBanner.setText(text);
         if (state == STATE_FAILED) {
             statusBanner.setTextColor(ERROR);
-            statusBanner.setBackground(rounded(FAIL_FILL, ERROR, 1, 7));
+            statusBanner.setBackground(rounded(FAIL_FILL, ERROR, 1, 9));
         } else if (state == STATE_BUSY) {
             statusBanner.setTextColor(TEXT_PRIMARY);
-            statusBanner.setBackground(rounded(BUSY_FILL, WARN, 1, 7));
+            statusBanner.setBackground(rounded(BUSY_FILL, WARN, 1, 9));
         } else if (state == STATE_STREAMING) {
             statusBanner.setTextColor(TEXT_PRIMARY);
-            statusBanner.setBackground(rounded(BG_CARD_SOFT, ACCENT_BRIGHT, 1, 7));
+            statusBanner.setBackground(rounded(BG_CARD_SOFT, ACCENT_BRIGHT, 1, 9));
         } else {
             statusBanner.setTextColor(TEXT_SECONDARY);
-            statusBanner.setBackground(rounded(BG_CARD_SOFT, BORDER_SOFT, 1, 7));
+            statusBanner.setBackground(rounded(BG_CARD_SOFT, BORDER_SOFT, 1, 9));
         }
     }
 
-    private void setHeaderPill(int color, String text) {
+    private void setHeaderPill(int color, String text, boolean pulse) {
         headerStatus.setText(text);
         int r = Color.red(color), g = Color.green(color), b = Color.blue(color);
         int fill = Color.argb(36, r, g, b);
@@ -244,6 +276,8 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         dot.setShape(GradientDrawable.OVAL);
         dot.setColor(color);
         statusDot.setBackground(dot);
+        if (pulse) startPulse();
+        else stopPulse();
     }
 
     private void setScanningUi(boolean busy) {
@@ -252,15 +286,11 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         scanButton.setEnabled(!busy);
     }
 
-    // ------------------------------------------------------------------
-    // Actions
-    // ------------------------------------------------------------------
-
     private void scanConsoles() {
         if (scanning) return;
         scanning = true;
         setScanningUi(true);
-        setBanner(STATE_BUSY, "Scanning the local network for Display Consoles...");
+        setBanner(STATE_BUSY, "Scanning the local network for HKM DISPLAY CONSOLE...");
         networkPool.execute(new Runnable() {
             @Override public void run() {
                 final List<ViewerClient.ConsoleInfo> found = ViewerClient.discover(ViewerClient.DISCOVERY_PORT, 1600);
@@ -270,7 +300,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                         setScanningUi(false);
                         mergeConsoles(found, false);
                         if (found.isEmpty()) {
-                            setBanner(STATE_IDLE, "No consoles found. Make sure the Console is running with the server ON.");
+                            setBanner(STATE_IDLE, "No consoles found. Ensure HKM DISPLAY CONSOLE is running with Sharing ON.");
                         } else {
                             setBanner(STATE_IDLE, "Found " + found.size() + " console(s).");
                         }
@@ -315,7 +345,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            row.setBackground(rounded(BG_CARD_SOFT, isSelected ? ACCENT_BRIGHT : BORDER_SOFT, 1, 7));
+            row.setBackground(rounded(BG_CARD_SOFT, isSelected ? ACCENT_BRIGHT : BORDER_SOFT, 1, 9));
             row.setPadding((int) (11 * d), (int) (9 * d), (int) (9 * d), (int) (9 * d));
             LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -368,7 +398,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                     selected = c;
                     updateSelectedLabel();
                     renderConsoles();
-                    setBanner(STATE_IDLE, "Using " + c.ip + ":" + c.port + ". Click Connect to link to " + c.host + ".");
+                    setBanner(STATE_IDLE, "Using " + c.ip + ":" + c.port + ". Tap Connect to link.");
                 }
             });
             row.addView(select);
@@ -391,7 +421,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         final String text = addressInput.getText().toString().trim();
         hideKeyboard();
         if (text.isEmpty()) {
-            setBanner(STATE_FAILED, "Type the Console's address (for example 192.168.1.20 or its PC name) first.");
+            setBanner(STATE_FAILED, "Type the Console address (for example 192.168.1.20 or its PC name) first.");
             return;
         }
         setBanner(STATE_BUSY, "Looking up " + text + "...");
@@ -408,13 +438,13 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                             selected = info;
                             updateSelectedLabel();
                             renderConsoles();
-                            setBanner(STATE_IDLE, "Using " + info.ip + ":" + info.port + ". Click Connect to link to " + text + ".");
+                            setBanner(STATE_IDLE, "Using " + info.ip + ":" + info.port + ". Tap Connect to link to " + text + ".");
                         }
                     });
                 } catch (final Exception e) {
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
-                            setBanner(STATE_FAILED, "Could not find \"" + text + "\". Check the address shown on the Console's Connect a Viewer page.");
+                            setBanner(STATE_FAILED, "Could not find \"" + text + "\". Check the address shown on HKM DISPLAY CONSOLE -> Connect Viewer.");
                         }
                     });
                 }
@@ -428,7 +458,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             client = null;
         }
         if (selected == null) {
-            setBanner(STATE_FAILED, "Select a console first, or type its address in Console address and click Use address.");
+            setBanner(STATE_FAILED, "Select a console first, or type its address in Console address and tap Use address.");
             return;
         }
         hideKeyboard();
@@ -439,13 +469,13 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         synchronized (frameLock) {
             pendingJpeg = null;
             pendingSeq = 0;
+            pendingRttMs = 0.0;
             decodeRunning = false;
         }
         sessionFps = 30;
-        connectedAtMs = System.currentTimeMillis();
         lastUiStatsAt = 0;
         streaming = true;
-        setHeaderPill(WARN, "Connecting...");
+        setHeaderPill(WARN, "Connecting...", true);
         setBanner(STATE_BUSY, "Connecting to " + target.name + " (" + target.ip + ")...");
         final String deviceName = (Build.MANUFACTURER + " " + Build.MODEL).trim();
         ViewerClient c = new ViewerClient();
@@ -467,7 +497,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         streamImage.setImageBitmap(null);
         streamPanel.setVisibility(View.GONE);
         connectPanel.setVisibility(View.VISIBLE);
-        setHeaderPill(TEXT_MUTED, "Idle");
+        setHeaderPill(TEXT_MUTED, "Idle", false);
         if (userInitiated) {
             setBanner(STATE_IDLE, "Disconnected.");
         }
@@ -475,11 +505,13 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
 
     private void showStreamPanel() {
         connectPanel.setVisibility(View.GONE);
+        streamPanel.setAlpha(0f);
         streamPanel.setVisibility(View.VISIBLE);
+        streamPanel.animate().alpha(1f).setDuration(220).start();
         streamWaiting.setVisibility(View.VISIBLE);
         streamOverlay.setVisibility(View.VISIBLE);
         streamStatus.setText("Connected \u00B7 waiting for frames");
-        streamStats.setText("0 frames \u00B7 0 MB \u00B7 0 ms");
+        streamStats.setText("0 frames \u00B7 0.0 MB \u00B7 0 ms");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
@@ -491,24 +523,20 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         }
     }
 
-    // ------------------------------------------------------------------
-    // ViewerClient.Listener (called on the network thread)
-    // ------------------------------------------------------------------
-
     @Override
     public void onStage(String stage, String message) {
         final String msg = message;
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 if (!streaming) return;
-                setHeaderPill(WARN, "Connecting...");
+                setHeaderPill(WARN, "Connecting...", true);
                 setBanner(STATE_BUSY, msg);
             }
         });
     }
 
     @Override
-    public void onFrame(byte[] jpeg, long seq, int fps, long frames, long bytes) {
+    public void onFrame(byte[] jpeg, long seq, int fps, long frames, long bytes, double rttMs) {
         sessionFps = fps > 0 ? fps : 30;
         framesReceived.set(frames);
         bytesReceived.set(bytes);
@@ -516,6 +544,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         synchronized (frameLock) {
             pendingJpeg = jpeg;
             pendingSeq = seq;
+            pendingRttMs = rttMs;
             if (!decodeRunning) {
                 decodeRunning = true;
                 startDecode = true;
@@ -531,7 +560,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private void decodeLoop() {
         while (true) {
             byte[] data;
-            long seq;
+            double rttMs;
             synchronized (frameLock) {
                 if (pendingJpeg == null || !streaming) {
                     decodeRunning = false;
@@ -539,36 +568,35 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                 }
                 data = pendingJpeg;
                 pendingJpeg = null;
-                seq = pendingSeq;
+                rttMs = pendingRttMs;
             }
             Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length);
             if (bmp != null) {
                 final Bitmap frameBmp = bmp;
-                final int jpegLen = data.length;
-                final long frameSeq = seq;
+                final double frameRtt = rttMs;
                 runOnUiThread(new Runnable() {
-                    @Override public void run() { applyFrame(frameBmp, frameSeq, jpegLen); }
+                    @Override public void run() { applyFrame(frameBmp, frameRtt); }
                 });
             }
         }
     }
 
-    private void applyFrame(Bitmap bmp, long seq, int jpegLen) {
+    private void applyFrame(Bitmap bmp, double rttMs) {
         if (!streaming) return;
         if (streamPanel.getVisibility() != View.VISIBLE) showStreamPanel();
         streamImage.setImageBitmap(bmp);
         streamImage.setVisibility(View.VISIBLE);
         streamWaiting.setVisibility(View.GONE);
-        setHeaderPill(ACCENT_BRIGHT, "Streaming");
+        setHeaderPill(ACCENT_BRIGHT, "Streaming", true);
         long now = System.currentTimeMillis();
         if (now - lastUiStatsAt >= 120 || lastUiStatsAt == 0) {
             lastUiStatsAt = now;
             long frames = framesReceived.get();
             long bytes = bytesReceived.get();
-            long latencyMs = Math.max(0, now - connectedAtMs);
-            String status = "Connected \u00B7 receiving frames at " + sessionFps + " fps";
+            double mb = bytes / 1048576.0;
+            String status = "Streaming \u00B7 up to " + sessionFps + " fps";
             streamStatus.setText(status);
-            streamStats.setText(frames + " frames \u00B7 " + (bytes / 1048576L) + " MB \u00B7 " + latencyMs + " ms");
+            streamStats.setText(String.format(Locale.US, "%d frames \u00B7 %.1f MB \u00B7 %.0f ms", frames, mb, rttMs));
             setBanner(STATE_STREAMING, status);
         }
     }
@@ -587,7 +615,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                     connectPanel.setVisibility(View.VISIBLE);
                     streamImage.setImageBitmap(null);
                 }
-                setHeaderPill(ERROR, "Connection failed");
+                setHeaderPill(ERROR, "Connection failed", false);
                 setBanner(STATE_FAILED, "Connection failed: " + message);
             }
         });
@@ -604,8 +632,8 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                 streamPanel.setVisibility(View.GONE);
                 connectPanel.setVisibility(View.VISIBLE);
                 streamImage.setImageBitmap(null);
-                setHeaderPill(TEXT_MUTED, "Idle");
-                setBanner(STATE_IDLE, reason == null || reason.isEmpty() ? "Disconnected by the console." : reason);
+                setHeaderPill(TEXT_MUTED, "Idle", false);
+                setBanner(STATE_IDLE, reason == null || reason.isEmpty() ? "Disconnected by HKM DISPLAY CONSOLE." : reason);
             }
         });
     }

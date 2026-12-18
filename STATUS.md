@@ -1,45 +1,31 @@
 # Repository status
 
-Snapshot: 2026-12-18
+Snapshot: 2026-12-19
 
 | Part | Status | Evidence / notes |
 | --- | --- | --- |
-| Desktop Console (Rust + eframe/egui) | Built and working | `cargo build` succeeds; `--screenshot` renders all pages; behaviour follows `MECHANICS.md` / `mechanics.json` |
-| Desktop Viewer (Rust + eframe/egui) | Built and working | Handshake and live streaming verified against the Console (integration test + screenshots) |
-| Android Viewer source (`android/`) | Built | Compiles with `javac --release 8`, DEX via `d8`, no third-party dependencies |
-| Android APK | Built and signed | `android/dist/DisplayViewer-1.0.0.apk` (87,550 bytes); `apksigner verify` passes v2/v3; package `com.displayconsole.viewer`, minSdk 24, targetSdk 34 |
-| Android protocol client | Verified end-to-end | `android/tools/ProtocolTest.java --live` against the real Console: UDP discovery found the console, handshake/auth/session succeeded, 3 JPEG frames received |
-| Android app on a real device | **Not yet verified** | No Android phone or emulator was attached to the build machine; install and touch flow still need a first device run |
-| GitHub publication | Published under the requested account | Live at **https://github.com/abazion6-maker/display-console** (public, full project and signed APK downloadable). An earlier copy also exists at `bmiuniversity8/display-console` (published before the `abazion6-maker` token was provided); it can be deleted or transferred from that account if desired. |
+| **HKM DISPLAY CONSOLE** (Rust + `eframe`/`egui`) | Built and verified | `cargo test` (6/6 passed) & `cargo build --release` succeed; HKM Blue UI and custom animations verified across screenshots (`control.png`, `connect_viewer.png`, `tour.png`) |
+| **Display Viewer** desktop (Rust + `eframe`/`egui`) | Built and verified | `cargo test` (3/3 passed) & `cargo build --release` succeed; async discovery, off-thread JPEG decoding, and live streaming verified (`desktop_viewer.png`, `desktop_viewer_streaming.png`) |
+| Update-check & release metadata | Actualized locally | `version.txt` (`1.0.0`), `RELEASE_NOTES.md`, GitHub `version.txt` & Releases JSON support in `src/backend.rs` (unit + local HTTP endpoint tests passed), `HKM_UPDATE_URL` override |
+| Android **Display Viewer** source (`android/`) | Built | Compiles with `javac`, DEX via `d8`, zero third-party dependencies, HKM Blue theme & animations |
+| Android APK | Built and signed | `android/dist/DisplayViewer-1.0.0.apk` (91,645 bytes, SHA-256 `1C6385CD00A84A2A9A2457D8B463D40D25EC3CF78F69967645317825725DFCB2`); `apksigner verify` passes v2/v3; cert SHA-256 `bdb64c7e…17db4` |
+| Android protocol client | Verified end-to-end | `ProtocolTest --discover --live "127.0.0.1:28283:"` passed all checks (17 unit checks, UDP discovery, handshake, 3 JPEG frames with real RTT) |
+| Android app on a real device | **Not yet verified** | No Android phone or emulator was attached to the build machine; on-device layout and touch flow still need a first hardware run |
 
-## What works on Android (same features as the desktop Viewer)
+## Implemented capabilities
 
-- Dark green visual design matching the desktop Viewer (same palette, header with status pill, status banner, cards).
-- Automatic discovery of consoles on the local network (UDP 28253, reads the announced port).
-- Manual console address entry (IP or PC name, optional `:port`), resolved off the UI thread.
-- Optional 8-character encryption password; clear error message when authentication fails.
-- Clear status flow: Idle, Connecting…, Connecting stages, Streaming, Connection failed, Disconnected.
-- Live desktop frames decoded off the UI thread (drops intermediate frames rather than stalling), fitted to the screen in portrait or landscape.
-- Bottom overlay with status, frame count, MB received and elapsed latency; **Disconnect** button; tap the picture to hide/show the overlay; back button disconnects first; screen stays on while streaming.
-- Keeps the Console's statistics updated after every frame so the Console's Connections page shows live frames/bytes and the stream keeps flowing.
+- **HKM Cobalt & Midnight Slate Blue brand theme** across desktop console, desktop viewer, launcher icons, and Android app (`#09111F`, `#0D192D`, `#0F2752`, `#2563EB`, `#38BDF8`).
+- **Custom UI animations**: smooth toggle switch halo, expanding ripple pulse dots, shimmering progress bar, animated 3-bar signal equalizer, animated link topology, and Android status/overlay animations.
+- **SQLite persistence (WAL mode)**: `settings`, `walls` (`wall_index` primary key), `clients` (auto-migrated columns), and `history` (Session History tab).
+- **Shared multi-viewer streaming**: `FrameBroadcaster` (33 ms cache), dedicated `viewer-rx` reader thread, `SessionGuard` cleanup on disconnect/stop, and real RTT tracking via `ack_seq` / `rtt_ms`.
+- **Release update checking**: checks `https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt` (or GitHub Releases JSON via `HKM_UPDATE_URL`) off the UI thread and displays `Checking...`, `Up to date (v1.0.0)`, `Update <ver> ready`, or `Update server unreachable`.
 
 ## Known limitations
 
-- The APK was not run on a physical device/emulator in this environment, so layout on small screens and touch behaviour are not screenshot-verified yet.
-- The APK is signed with a self-signed development key stored in the repository (documented password); fine for sideloading, replace before store distribution.
-- Only Android is provided for mobile; iOS is not included.
-- The Android viewer speaks our own `display-console-1` protocol; it does not connect to the original vendor's service.
-- The Console's debug-build screen capture was slow on the build machine (about one frame every 6–7 s); this is a capture timing limit of that environment, not the protocol.
+- No physical Android handset or emulator was connected during verification; install and touch verification on hardware remain pending.
+- The Android APK uses the development signing key in `android/keystore/display-viewer.jks`; replace it with a private release key before app-store distribution.
+- Changes are committed locally on `main` and have not been pushed to `origin` yet; push `main` and publish tag `v1.0.0` on GitHub to make the remote `version.txt` and release page live.
 
-## How to update this repository
+## Repository remote
 
-Current remote (published): `https://github.com/abazion6-maker/display-console.git` (branch `main`).
-
-```powershell
-cd app
-git add -A
-git commit -m "Describe the change"
-git push -u origin main
-```
-
-If git asks for credentials, use a GitHub personal access token for `abazion6-maker` as the password.
+`https://github.com/abazion6-maker/display-console.git` (branch `main`).
