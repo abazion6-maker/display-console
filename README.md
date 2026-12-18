@@ -4,6 +4,9 @@ Our own, from-scratch rebuild of the desktop **Display Console** app's core feat
 **Display Viewer** for Windows desktops and **Android phones/tablets** (APK included in this repository).
 The layout, design and code are our own; no original brand assets, logos or artwork are copied.
 
+**Repository:** <https://github.com/bmiuniversity8/display-console>  
+**Direct APK download:** <https://github.com/bmiuniversity8/display-console/raw/main/android/dist/DisplayViewer-1.0.0.apk>
+
 | Desktop Console | Connect a Viewer | Desktop Viewer |
 | --- | --- | --- |
 | ![Control page](docs/screenshots/control.png) | ![Connect a Viewer page](docs/screenshots/connect_viewer.png) | ![Desktop viewer](docs/screenshots/desktop_viewer.png) |
@@ -58,6 +61,7 @@ cargo run --release --bin display-viewer    # the desktop Viewer
 - Android Viewer source compiles to DEX, packages, is signed (APK Signature Scheme v2/v3) and verifies with `apksigner`.
 - The Android viewer's shared Java protocol client is tested end-to-end against the running Console: UDP discovery, handshake, authentication (empty password when protection is OFF) and real JPEG frames all pass.
 - APK manifest, permissions, icon, layout and classes inspected inside the built APK.
+- Repository published with all project files, documentation and the signed APK at <https://github.com/bmiuniversity8/display-console> (transfer ownership to `abazion6-maker` once that account is signed in; see [STATUS.md](STATUS.md)).
 
 **Not yet verified / known limits**
 
