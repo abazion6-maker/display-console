@@ -1,0 +1,679 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "window_default_width",
+      "group": "window",
+      "value": 920,
+      "unit": "px",
+      "source": "MainWindow.xaml Window.Width"
+    },
+    {
+      "name": "window_default_height",
+      "group": "window",
+      "value": 700,
+      "unit": "px",
+      "source": "MainWindow.xaml Window.Height"
+    },
+    {
+      "name": "window_min_width",
+      "group": "window",
+      "value": 480,
+      "unit": "px",
+      "source": "MainWindow.xaml Window.MinWidth"
+    },
+    {
+      "name": "window_min_height",
+      "group": "window",
+      "value": 400,
+      "unit": "px",
+      "source": "MainWindow.xaml Window.MinHeight"
+    },
+    {
+      "name": "header_height",
+      "group": "window",
+      "value": 72,
+      "unit": "px",
+      "source": "MainWindow.xaml CanvasHeader.Height"
+    },
+    {
+      "name": "header_height_compact",
+      "group": "window",
+      "value": 60,
+      "unit": "px",
+      "source": "MainWindow.xaml.cs MainWindow_SizeChanged"
+    },
+    {
+      "name": "grid_width_min",
+      "group": "window",
+      "value": 200,
+      "unit": "px",
+      "source": "SConsole/CONST.cs GRID_WIDTH_MIN"
+    },
+    {
+      "name": "grid_splitter_min_drag",
+      "group": "window",
+      "value": 40,
+      "unit": "px",
+      "source": "MainWindow.xaml.cs GSplitter_DragDelta"
+    },
+    {
+      "name": "window_border_color",
+      "group": "palette",
+      "value": "#FF017828",
+      "unit": "color",
+      "source": "MainWindow.xaml Window.BorderBrush"
+    },
+    {
+      "name": "window_background_color",
+      "group": "palette",
+      "value": "#FF031903",
+      "unit": "color",
+      "source": "MainWindow.xaml Control.Background"
+    },
+    {
+      "name": "header_background_color",
+      "group": "palette",
+      "value": "#FF017828",
+      "unit": "color",
+      "source": "MainWindow.xaml CanvasHeader.Background"
+    },
+    {
+      "name": "title_foreground_color",
+      "group": "palette",
+      "value": "#FFB5DCBE",
+      "unit": "color",
+      "source": "MainWindow.xaml LbLeftHeader.Foreground"
+    },
+    {
+      "name": "section_header_color",
+      "group": "palette",
+      "value": "#FF36B036",
+      "unit": "color",
+      "source": "SCRightPanel*.xaml section Labels"
+    },
+    {
+      "name": "secondary_label_color",
+      "group": "palette",
+      "value": "#FFB0B3B1",
+      "unit": "color",
+      "source": "SCRightPanelVideowall.xaml Labels"
+    },
+    {
+      "name": "footer_indicator_color",
+      "group": "palette",
+      "value": "#FF6CBF82",
+      "unit": "color",
+      "source": "MainWindow.xaml SPFooterLeft Ellipses"
+    },
+    {
+      "name": "nav_root_foreground",
+      "group": "palette",
+      "value": "#009431",
+      "unit": "color",
+      "source": "SCTreeView.cs ItemInitialize"
+    },
+    {
+      "name": "nav_root_font_size",
+      "group": "window",
+      "value": 18,
+      "unit": "px",
+      "source": "SCTreeView.cs ItemInitialize"
+    },
+    {
+      "name": "nav_sub_font_size",
+      "group": "window",
+      "value": 16,
+      "unit": "px",
+      "source": "SCTreeView.cs ItemInitialize"
+    },
+    {
+      "name": "nav_leaf_font_size",
+      "group": "window",
+      "value": 13,
+      "unit": "px",
+      "source": "SCTreeView.cs ItemInitialize"
+    },
+    {
+      "name": "nav_icon_size",
+      "group": "window",
+      "value": "17x19",
+      "unit": "px",
+      "source": "SCTreeView.cs ItemInitialize"
+    },
+    {
+      "name": "nav_root_icon_size",
+      "group": "window",
+      "value": "23x26",
+      "unit": "px",
+      "source": "SCTreeView.cs ItemInitialize"
+    },
+    {
+      "name": "statusbar_height",
+      "group": "window",
+      "value": 30,
+      "unit": "px",
+      "source": "MainWindow.xaml SPFooterLeft.Height"
+    },
+    {
+      "name": "initial_selection",
+      "group": "window",
+      "value": "CONTROL",
+      "unit": "leaf id",
+      "source": "SCTreeViewManager.cs PrivateTreeNodesInitialize"
+    },
+    {
+      "name": "tcp_port",
+      "group": "network",
+      "value": 28252,
+      "unit": "port",
+      "source": "SConsole/CONST.cs SPACEDESK_TCP_PORT"
+    },
+    {
+      "name": "default_connection_loss_delay",
+      "group": "control",
+      "value": 45,
+      "unit": "s",
+      "source": "SConsole/CONST.cs SPACEDESK_DEFAULT_DISCONNECT_DELAY"
+    },
+    {
+      "name": "default_connection_close_delay",
+      "group": "control",
+      "value": 0,
+      "unit": "s",
+      "source": "SCRightPanelControl.TbConnectionCloseDelay_KeyDown (0x06000067 @ 0x406260) — raw seconds, no x1000"
+    },
+    {
+      "name": "connection_close_delay_storage",
+      "group": "control",
+      "value": "raw seconds",
+      "unit": "rule",
+      "source": "SCSettings.ConnectionCloseDelayGet (0x060000fe @ 0x40d4a8); TbConnectionCloseDelay_KeyDown writes result directly"
+    },
+    {
+      "name": "delay_infinite_value",
+      "group": "control",
+      "value": -1,
+      "unit": "s",
+      "source": "SCSettings.cs ConnectionLossDelayGet / ConnectionCloseDelayGet"
+    },
+    {
+      "name": "delay_invalid_fallback_threshold",
+      "group": "control",
+      "value": -2,
+      "unit": "s",
+      "source": "SCRightPanelControl.xaml.cs TbConnectionLossDelay_KeyDown"
+    },
+    {
+      "name": "password_length",
+      "group": "control",
+      "value": 8,
+      "unit": "chars",
+      "source": "SCRightPanelControl.xaml.cs EncryptionPasswordSet_"
+    },
+    {
+      "name": "password_charset",
+      "group": "control",
+      "value": "0-9A-F uppercase hex",
+      "unit": "text",
+      "source": "SCRightPanelControl.xaml.cs EncryptionPasswordSet_"
+    },
+    {
+      "name": "start_type_automatic",
+      "group": "control",
+      "value": 0,
+      "unit": "registry value",
+      "source": "SCRightPanelControl.xaml.cs CBServerStartType_Toggle"
+    },
+    {
+      "name": "start_type_manual",
+      "group": "control",
+      "value": 1,
+      "unit": "registry value",
+      "source": "SCRightPanelControl.xaml.cs CBServerStartType_Toggle"
+    },
+    {
+      "name": "encryption_switch_values",
+      "group": "control",
+      "value": "0=off, 1=on",
+      "unit": "registry value",
+      "source": "SCRightPanelControl.xaml.cs EncryptionSwitch_Toggle"
+    },
+    {
+      "name": "network_connection_default_enabled",
+      "group": "network",
+      "value": true,
+      "unit": "bool",
+      "source": "SCSettings.cs IsNetworkConnectionEnabled"
+    },
+    {
+      "name": "expiry_date",
+      "group": "control",
+      "value": "2027-12-31",
+      "unit": "date",
+      "source": "SConsole/CONST.cs SPACEDESK_EXPIRY_YEAR/MONTH/DAY"
+    },
+    {
+      "name": "wall_index_max",
+      "group": "videowall",
+      "value": 100,
+      "unit": "index",
+      "source": "SConsole/CONST.cs WALL_INDEX_MAX"
+    },
+    {
+      "name": "wall_index_min",
+      "group": "videowall",
+      "value": 0,
+      "unit": "index",
+      "source": "SCRightPanelVideowall.xaml.cs LbWallIndexInfo"
+    },
+    {
+      "name": "default_wall_width",
+      "group": "videowall",
+      "value": 3840,
+      "unit": "px",
+      "source": "SConsole/CONST.cs VALUE_DEFAULT_WALL_WIDTH"
+    },
+    {
+      "name": "default_wall_height",
+      "group": "videowall",
+      "value": 2160,
+      "unit": "px",
+      "source": "SConsole/CONST.cs VALUE_DEFAULT_WALL_HEIGHT"
+    },
+    {
+      "name": "default_rect_wall_width",
+      "group": "videowall",
+      "value": 344,
+      "unit": "px",
+      "source": "SConsole/CONST.cs VALUE_DEFAULT_RECT_WALL_WIDTH"
+    },
+    {
+      "name": "default_rect_wall_height",
+      "group": "videowall",
+      "value": 188,
+      "unit": "px",
+      "source": "SConsole/CONST.cs VALUE_DEFAULT_RECT_WALL_HEIGHT"
+    },
+    {
+      "name": "rect_wall_cap_width",
+      "group": "videowall",
+      "value": 270,
+      "unit": "px",
+      "source": "SCWallRectangle.Adjust (0x06000188 @ 0x412e58) — scaled width capped at 270"
+    },
+    {
+      "name": "rect_wall_cap_height",
+      "group": "videowall",
+      "value": 180,
+      "unit": "px",
+      "source": "SCWallRectangle.Adjust (0x06000188 @ 0x412e58) — scaled height capped at 180"
+    },
+    {
+      "name": "preview_canvas_width",
+      "group": "videowall",
+      "value": 420,
+      "unit": "px",
+      "source": "SCWndWallPreview.xaml CanvasWallDisplay"
+    },
+    {
+      "name": "preview_canvas_height",
+      "group": "videowall",
+      "value": 260,
+      "unit": "px",
+      "source": "SCWndWallPreview.xaml CanvasWallDisplay"
+    },
+    {
+      "name": "preview_default_offset",
+      "group": "videowall",
+      "value": 35,
+      "unit": "px",
+      "source": "SCWndWallPreview.xaml VideowallRectDefault position"
+    },
+    {
+      "name": "wall_fps_options",
+      "group": "videowall",
+      "value": "120, 90, 60, 30",
+      "unit": "fps",
+      "source": "SCVideowallManager.m_FPS (SCVideowallManager.cctor 0x06000186 @ 0x412bec)"
+    },
+    {
+      "name": "wall_fps_save_rule",
+      "group": "videowall",
+      "value": "index 0 -> 60 fps, any other index -> 30 fps",
+      "unit": "rule",
+      "source": "SCRightPanelVideowall.CbWallFPS_SelectionChanged (0x060000d9 @ 0x40b998)"
+    },
+    {
+      "name": "wall_fps_default",
+      "group": "videowall",
+      "value": 60,
+      "unit": "fps",
+      "source": "SCRightPanelVideowall.xaml.cs CbWallFPS_SelectionChanged (combo index 0 default)"
+    },
+    {
+      "name": "client_contrast_min",
+      "group": "videowall",
+      "value": -100,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml SliderContrast.Minimum"
+    },
+    {
+      "name": "client_contrast_max",
+      "group": "videowall",
+      "value": 100,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml SliderContrast.Maximum"
+    },
+    {
+      "name": "client_contrast_default",
+      "group": "videowall",
+      "value": 0,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml.cs SliderContrast init"
+    },
+    {
+      "name": "client_brightness_min",
+      "group": "videowall",
+      "value": -100,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml SliderBrightness.Minimum"
+    },
+    {
+      "name": "client_brightness_max",
+      "group": "videowall",
+      "value": 100,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml SliderBrightness.Maximum"
+    },
+    {
+      "name": "client_brightness_default",
+      "group": "videowall",
+      "value": 0,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml.cs SliderBrightness init"
+    },
+    {
+      "name": "client_quality_min",
+      "group": "videowall",
+      "value": 1,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml SliderQuality.Minimum"
+    },
+    {
+      "name": "client_quality_max",
+      "group": "videowall",
+      "value": 100,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml SliderQuality.Maximum"
+    },
+    {
+      "name": "client_quality_default",
+      "group": "videowall",
+      "value": 70,
+      "unit": "value",
+      "source": "SCRightPanelVideowall.xaml SliderQuality.Value"
+    },
+    {
+      "name": "distribution_index_values",
+      "group": "videowall",
+      "value": "0, 1",
+      "unit": "index",
+      "source": "SCRightPanelVideowall.xaml CbDistribution"
+    },
+    {
+      "name": "wall_rect_fill",
+      "group": "videowall",
+      "value": "#FF102C17",
+      "unit": "color",
+      "source": "SCWndWallPreview.xaml VideowallRectDefault.Fill"
+    },
+    {
+      "name": "wall_rect_stroke",
+      "group": "videowall",
+      "value": "#FFFBFDFB",
+      "unit": "color",
+      "source": "SCWndWallPreview.xaml VideowallRectDefault.Stroke"
+    },
+    {
+      "name": "wall_rect_stroke_thickness",
+      "group": "videowall",
+      "value": 2,
+      "unit": "px",
+      "source": "SCWndWallPreview.xaml VideowallRectDefault.StrokeThickness"
+    },
+    {
+      "name": "client_rect_connected_fill",
+      "group": "videowall",
+      "value": "#008000",
+      "unit": "color",
+      "source": "SCWallRectangle.cs ClientRectCreate"
+    },
+    {
+      "name": "client_rect_disconnected_fill",
+      "group": "videowall",
+      "value": "DimGray",
+      "unit": "color",
+      "source": "SCWallRectangle.cs ClientRectCreate"
+    },
+    {
+      "name": "client_rect_stroke_thickness",
+      "group": "videowall",
+      "value": 1.5,
+      "unit": "px",
+      "source": "SCWallRectangle.cs ClientRectCreate"
+    },
+    {
+      "name": "client_rect_opacity",
+      "group": "videowall",
+      "value": 0.5,
+      "unit": "opacity",
+      "source": "SCWallRectangle.cs ClientRectCreate"
+    },
+    {
+      "name": "diagnostics_progress_duration",
+      "group": "diagnostics",
+      "value": 5,
+      "unit": "s",
+      "source": "SCRightPanelDiagnostics.xaml.cs Diagnostics_Toggle"
+    },
+    {
+      "name": "debugview_exe_path",
+      "group": "diagnostics",
+      "value": "C:\\Users\\Public\\Downloads\\DebugView\\Dbgview.exe",
+      "unit": "path",
+      "source": "SConsole/CONST.cs SP_PATH_DEBUGVIEW_EXE"
+    },
+    {
+      "name": "debugview_log_path",
+      "group": "diagnostics",
+      "value": "C:\\Users\\Public\\Downloads\\Debugview.log",
+      "unit": "path",
+      "source": "SConsole/CONST.cs SP_PATH_DEBUGVIEW_LOG"
+    },
+    {
+      "name": "diagnostics_folder_suffix",
+      "group": "diagnostics",
+      "value": "spacedeskRuntimeDiagnostics",
+      "unit": "text",
+      "source": "SCRightPanelDiagnostics.PrivateTargetFolderCreate (0x06000087 @ 0x407de0)"
+    },
+    {
+      "name": "diagnostics_step_count",
+      "group": "diagnostics",
+      "value": 6,
+      "unit": "steps",
+      "source": "SCRightPanelDiagnostics.xaml"
+    },
+    {
+      "name": "troubleshoot_check_count",
+      "group": "diagnostics",
+      "value": 7,
+      "unit": "checks",
+      "source": "SCRightPanelTroubleshoot.xaml.cs RunChecks"
+    },
+    {
+      "name": "server_status_texts",
+      "group": "status",
+      "value": "Server: ON (connected), Server: ON (idle), Server: OFF, Server: switching...",
+      "unit": "text",
+      "source": "MainWindow.xaml.cs StatusBarUpdate"
+    },
+    {
+      "name": "disconnect_reason_strings",
+      "group": "connections",
+      "value": "Disconnected properly, Error: Viewer H264 decoder initialization failed, Error: Viewer H264 decoding failed, Error: Render graphics adapter is out of memory, Error: Invalid packet received, Error: H264 encoder initialization failed, Error: H264 encoding failed, Error: Connection Loss, Error: Connection Timed Out",
+      "unit": "text",
+      "source": "SCSettings.cs spacedeskDisconnectReasonStringGet"
+    },
+    {
+      "name": "diagnostic_client_count_header",
+      "group": "connections",
+      "value": "Connection Count: N",
+      "unit": "text",
+      "source": "SCClientManager.DiagConnectionListGet (0x06000043 @ 0x404d20)"
+    },
+    {
+      "name": "diagnostic_client_line_format",
+      "group": "connections",
+      "value": "   => [USB/Network - <OS> - License:<license>] <description> | <id> (<display mode>)",
+      "unit": "text",
+      "source": "SCClientManager.DiagConnectionListGet (0x06000043 @ 0x404d20)"
+    },
+    {
+      "name": "client_os_labels",
+      "group": "connections",
+      "value": "WindowsNative, WindowsUWP, Android, iOS; Unknown -> HTML5",
+      "unit": "text",
+      "source": "SCClient.InfoGet / OSTypeGet (0x06000038 @ 0x40458c); ClientOSType enum"
+    },
+    {
+      "name": "client_license_labels",
+      "group": "connections",
+      "value": "FREE (WindowsNative + LicenseType.None), COMMERCIAL (BusinessAndroid/UWP/iOS), NON-COMMERCIAL (other)",
+      "unit": "text",
+      "source": "SCClient.InfoGet (0x0600003b @ 0x40473c); LicenseType enum"
+    },
+    {
+      "name": "client_encoding_labels",
+      "group": "connections",
+      "value": "0=UNKNOWN, 1=RGB (Compression OFF), 4=Software, 5=Hardware",
+      "unit": "text",
+      "source": "SCClient.InfoGet (0x0600003b @ 0x40473c)"
+    },
+    {
+      "name": "client_display_mode_labels",
+      "group": "connections",
+      "value": "Extension, Duplication, Wall mode, Detached, Disconnected; + ' (Wall mode)' when assigned to a wall with videowall ON",
+      "unit": "text",
+      "source": "SCClient.DisplayModeGet (0x06000032 @ 0x40414c); CONST.MODE_*"
+    },
+    {
+      "name": "nav_default_width_estimated",
+      "group": "window",
+      "value": 272,
+      "unit": "px",
+      "estimated": true,
+      "source": "our layout estimate; evidenced minimum is GRID_WIDTH_MIN = 200"
+    },
+    {
+      "name": "decompiled_functions",
+      "group": "sources",
+      "value": "SCSettings.ConnectionLossDelayGet 0x40d404; ConnectionCloseDelayGet 0x40d4a8; spacedeskDisconnectReasonStringGet 0x40d048; spacedeskHasExpired 0x40d11c; IsEncryptionEnabled 0x40d240; IsSpacedeskStartTypeAutomatic 0x40d544; IsLocalAreaNetworkEnabled 0x40cae4; IsAndroidUsbCableEnabled 0x40ca04; IsIosUsbCableEnabled 0x40ca74",
+      "unit": "address",
+      "source": "managed_members_list tokens 0x060000e8..0x060000ff; virtual address = 0x400000 + RVA"
+    },
+    {
+      "name": "decompiled_functions_panels",
+      "group": "sources",
+      "value": "SCRightPanelControl.EncryptionPasswordSet_ 0x406608; TbConnectionLossDelay_KeyDown 0x406158; TbConnectionCloseDelay_KeyDown 0x406260; SCWallRectangle.Adjust 0x412e58; DimensionCalculate 0x412f28; ClientRectCreate 0x412fa4; SCVideowallManager.Assign 0x4123b8; cctor(m_FPS) 0x412bec; SCRightPanelVideowall.CbWallFPS_SelectionChanged 0x40b998; SCClient.InfoGet 0x40473c; DisplayModeGet 0x40414c; SCClientManager.DiagConnectionListGet 0x404d20",
+      "unit": "address",
+      "source": "managed_members_list; virtual address = 0x400000 + RVA"
+    },
+    {
+      "name": "decompiled_functions_window",
+      "group": "sources",
+      "value": "MainWindow.StatusBarUpdate 0x4144ac; MVCViewUpdate 0x4158f4; MainWindow_SizeChanged 0x414f7c; GSplitter_DragDelta 0x414a80; SCUtil.StatusBarSet 0x410a5c; SCTreeViewManager.PrivateTreeNodesInitialize 0x40ed48; PrivateContextMenuShow 0x40fa60; SCTreeView.ItemInitialize 0x40d930; SCRightPanelDiagnostics.DiagnosticSwitch_Toggle 0x407100; PrivateTargetFolderCreate 0x407de0; SCRightPanelTroubleshoot.TroubleshootResultGet 0x40a7f8",
+      "unit": "address",
+      "source": "managed_members_list; virtual address = 0x400000 + RVA"
+    },
+    {
+      "name": "clr_bootstrap_function",
+      "group": "sources",
+      "value": "entry (native) 0x47d542 -> _CorExeMain; native view of this managed binary exposes only the CLR bootstrapper",
+      "unit": "address",
+      "source": "native_function_pseudocode / native_functions_list (Ghidra deep engine)"
+    },
+    {
+      "name": "own_first_run_tour_steps",
+      "group": "own_version",
+      "value": 6,
+      "unit": "steps",
+      "source": "our addition (app/src/panels/tour.rs, app/src/model.rs); not from the original"
+    },
+    {
+      "name": "own_tour_persisted_key",
+      "group": "own_version",
+      "value": "tour_done (0/1 in settings table)",
+      "unit": "text",
+      "source": "our addition; SQLite settings table next to the app"
+    },
+    {
+      "name": "own_connect_guide_steps",
+      "group": "own_version",
+      "value": 6,
+      "unit": "steps",
+      "source": "our addition (app/src/panels/connect.rs): server ON, open viewer, find PC, password if ON, connect, stop"
+    },
+    {
+      "name": "own_viewer_link_protocol",
+      "group": "own_version",
+      "value": "display-console-1 JSON lines over TCP 28252; UDP discovery 28253; empty password allowed when encryption OFF",
+      "unit": "text",
+      "source": "our viewer binary (app/src/protocol.rs, app/src/backend.rs); port 28252 follows CONST.SPACEDESK_TCP_PORT"
+    },
+    {
+      "name": "own_viewer_port_test_override",
+      "group": "own_version",
+      "value": "DISPLAY_CONSOLE_PORT environment variable (default 28252)",
+      "unit": "tcp",
+      "source": "our test helper (app/src/protocol.rs tcp_port())"
+    },
+    {
+      "name": "own_android_viewer_package",
+      "group": "own_version",
+      "value": "com.displayconsole.viewer",
+      "unit": "text",
+      "source": "our addition (app/android/app/src/main/AndroidManifest.xml)"
+    },
+    {
+      "name": "own_android_viewer_min_sdk",
+      "group": "own_version",
+      "value": 24,
+      "unit": "api",
+      "source": "our addition (AndroidManifest.xml; Android 7.0+)"
+    },
+    {
+      "name": "own_android_viewer_apk",
+      "group": "own_version",
+      "value": "android/dist/DisplayViewer-1.0.0.apk",
+      "unit": "file",
+      "source": "our addition; signed v2/v3, 87,550 bytes"
+    },
+    {
+      "name": "own_android_viewer_protocol",
+      "group": "own_version",
+      "value": "same display-console-1 JSON lines over TCP 28252; UDP discovery 28253; stats sent after every frame",
+      "unit": "text",
+      "source": "our addition (app/android/app/src/main/java/com/displayconsole/viewer/ViewerClient.java)"
+    },
+    {
+      "name": "own_android_viewer_verified_on_device",
+      "group": "own_version",
+      "value": false,
+      "estimated": true,
+      "unit": "bool",
+      "source": "estimated: no Android device/emulator available on the build machine; protocol client verified live on JVM only"
+    }
+  ]
+}

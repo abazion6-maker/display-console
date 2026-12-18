@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Display Viewer</string>
+    <string name="app_subtitle">Connects to a Display Console on your network</string>
+    <string name="title_connecting">Connecting\u2026</string>
+    <string name="title_streaming">Streaming</string>
+    <string name="title_idle">Idle</string>
+    <string name="title_failed">Connection failed</string>
+</resources>

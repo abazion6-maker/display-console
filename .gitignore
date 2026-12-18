@@ -1,0 +1,10 @@
+#/.git
+/target/
+/android/build/
+/android/app/build/
+/.gradle/
+/shots/
+*.db
+*.db-journal
+*.log
+*.idsig
