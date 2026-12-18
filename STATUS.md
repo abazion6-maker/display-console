@@ -10,7 +10,7 @@ Snapshot: 2026-12-18
 | Android APK | Built and signed | `android/dist/DisplayViewer-1.0.0.apk` (87,550 bytes); `apksigner verify` passes v2/v3; package `com.displayconsole.viewer`, minSdk 24, targetSdk 34 |
 | Android protocol client | Verified end-to-end | `android/tools/ProtocolTest.java --live` against the real Console: UDP discovery found the console, handshake/auth/session succeeded, 3 JPEG frames received |
 | Android app on a real device | **Not yet verified** | No Android phone or emulator was attached to the build machine; install and touch flow still need a first device run |
-| GitHub publication | Published from a signed-in account | Live at **https://github.com/bmiuniversity8/display-console** (public, 91 files, signed APK downloadable). The requested account `github.com/abazion6-maker` was not signed in on the build machine and had no stored credentials, so the repository could not be created there directly. To move it to `abazion6-maker`, either use GitHub **Settings → General → Transfer ownership** on the repository and accept as `abazion6-maker`, or sign in as `abazion6-maker` and push this local repository to a new repo (see commands below). |
+| GitHub publication | Published under the requested account | Live at **https://github.com/abazion6-maker/display-console** (public, full project and signed APK downloadable). An earlier copy also exists at `bmiuniversity8/display-console` (published before the `abazion6-maker` token was provided); it can be deleted or transferred from that account if desired. |
 
 ## What works on Android (same features as the desktop Viewer)
 
@@ -31,9 +31,9 @@ Snapshot: 2026-12-18
 - The Android viewer speaks our own `display-console-1` protocol; it does not connect to the original vendor's service.
 - The Console's debug-build screen capture was slow on the build machine (about one frame every 6–7 s); this is a capture timing limit of that environment, not the protocol.
 
-## How to update or move this repository
+## How to update this repository
 
-Current remote (published): `https://github.com/bmiuniversity8/display-console.git` (branch `main`).
+Current remote (published): `https://github.com/abazion6-maker/display-console.git` (branch `main`).
 
 ```powershell
 cd app
@@ -42,9 +42,4 @@ git commit -m "Describe the change"
 git push -u origin main
 ```
 
-To publish under `github.com/abazion6-maker` instead, sign in to that account (`gh auth login`), then:
-
-```powershell
-cd app
-gh repo create abazion6-maker/display-console --public --source . --remote abazion6 --push
-```
+If git asks for credentials, use a GitHub personal access token for `abazion6-maker` as the password.
