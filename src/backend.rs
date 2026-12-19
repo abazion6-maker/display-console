@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "1.0.2";
+pub const APP_VERSION: &str = "1.0.3";
 
 /// Timestamp helper (YYYY-MM-DD HH:MM:SS local time).
 pub fn now_stamp() -> String {
@@ -234,36 +234,65 @@ pub fn proof(salt: &str, password: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Update check (plain version.txt or GitHub Releases latest JSON)
+// Update check, auto-download & auto-install
 // ---------------------------------------------------------------------------
 
 pub const DEFAULT_UPDATE_URL: &str =
     "https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt";
 pub const RELEASES_PAGE_URL: &str =
     "https://github.com/abazion6-maker/display-console/releases";
+pub const RELEASES_API_URL: &str =
+    "https://api.github.com/repos/abazion6-maker/display-console/releases/tags";
 
-/// Returns `Some((public_version, release_url))` when a newer version is
-/// available, or `None` when the running build is already up to date.
-///
-/// Accepts either a plain-text `version.txt` (e.g. `1.0.0`) or a GitHub
-/// Releases API JSON payload (`{"tag_name":"v1.1.0","html_url":"..."}`).
-pub fn update_check(
-    version_url: &str,
-    local_version: &str,
-) -> Result<Option<(String, String)>, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub release_url: String,
+    pub console_asset_url: Option<String>,
+    pub viewer_asset_url: Option<String>,
+}
+
+/// Checks `version_url` for a newer release and resolves direct binary asset URLs
+/// for auto-download and auto-install.
+pub fn update_check(version_url: &str, local_version: &str) -> Result<Option<UpdateInfo>, String> {
     let resp = ureq::get(version_url)
         .set("User-Agent", &format!("HKM-Display-Console/{local_version}"))
         .timeout(Duration::from_secs(8))
         .call()
         .map_err(|e| format!("update check: {e}"))?;
     let text = resp.into_string().map_err(|e| e.to_string())?;
-    Ok(parse_update_payload(&text, local_version))
+    let Some(mut info) = parse_update_payload(&text, local_version) else {
+        return Ok(None);
+    };
+    // Plain version.txt does not embed asset URLs; enrich via GitHub Releases tag API when reachable.
+    if !text.trim_start().starts_with('{') && version_url.contains("githubusercontent.com") {
+        let api_url = format!("{RELEASES_API_URL}/v{}", info.version);
+        if let Ok(r) = ureq::get(&api_url)
+            .set("Accept", "application/vnd.github+json")
+            .set("User-Agent", &format!("HKM-Display-Console/{local_version}"))
+            .timeout(Duration::from_secs(6))
+            .call()
+        {
+            if let Ok(body) = r.into_string() {
+                if let Some(api_info) = parse_update_payload(&body, local_version) {
+                    info.release_url = api_info.release_url;
+                    if api_info.console_asset_url.is_some() {
+                        info.console_asset_url = api_info.console_asset_url;
+                    }
+                    if api_info.viewer_asset_url.is_some() {
+                        info.viewer_asset_url = api_info.viewer_asset_url;
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(info))
 }
 
 /// Parse a `version.txt` or GitHub Releases JSON payload against `local_version`.
-pub fn parse_update_payload(text: &str, local_version: &str) -> Option<(String, String)> {
+pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInfo> {
     let trimmed = text.trim();
-    let (public, explicit_url) = if trimmed.starts_with('{') {
+    let (public, explicit_url, mut console_url, mut viewer_url) = if trimmed.starts_with('{') {
         let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
         let tag = v
             .get("tag_name")
@@ -275,22 +304,301 @@ pub fn parse_update_payload(text: &str, local_version: &str) -> Option<(String, 
             .or_else(|| v.get("download_url"))
             .and_then(|x| x.as_str())
             .map(|s| s.to_string());
-        (extract_version(tag), url)
+        let mut c_url = None;
+        let mut v_url = None;
+        if let Some(assets) = v.get("assets").and_then(|a| a.as_array()) {
+            for asset in assets {
+                let name = asset
+                    .get("name")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let dl = asset
+                    .get("browser_download_url")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+                if name == "display-console.exe" && dl.is_some() {
+                    c_url = dl;
+                } else if name == "display-viewer.exe" && dl.is_some() {
+                    v_url = dl;
+                }
+            }
+        }
+        (extract_version(tag), url, c_url, v_url)
     } else {
-        (extract_version(trimmed), None)
+        (extract_version(trimmed), None, None, None)
     };
     if public.is_empty() {
         return None;
     }
-    let local = local_version
-        .trim()
-        .trim_start_matches(['v', 'V']);
+    let local = local_version.trim().trim_start_matches(['v', 'V']);
     if !compare_versions(&public, local) {
         return None;
     }
     let release_url =
         explicit_url.unwrap_or_else(|| format!("{RELEASES_PAGE_URL}/tag/v{public}"));
-    Some((public, release_url))
+    if console_url.is_none() {
+        console_url = Some(format!(
+            "{RELEASES_PAGE_URL}/download/v{public}/display-console.exe"
+        ));
+    }
+    if viewer_url.is_none() {
+        viewer_url = Some(format!(
+            "{RELEASES_PAGE_URL}/download/v{public}/display-viewer.exe"
+        ));
+    }
+    Some(UpdateInfo {
+        version: public,
+        release_url,
+        console_asset_url: console_url,
+        viewer_asset_url: viewer_url,
+    })
+}
+
+/// Stream an update binary to `dest`, reporting `(downloaded_bytes, total_bytes)`.
+/// Rejects empty responses and non-PE payloads when `require_pe_magic` is true.
+pub fn download_file_with_progress(
+    url: &str,
+    dest: &std::path::Path,
+    require_pe_magic: bool,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    use std::io::Read;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create update dir: {e}"))?;
+    }
+    let resp = ureq::get(url)
+        .set("User-Agent", &format!("HKM-Display-Console/{APP_VERSION}"))
+        .timeout(Duration::from_secs(120))
+        .call()
+        .map_err(|e| format!("download failed: {e}"))?;
+    let total = resp
+        .header("Content-Length")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let mut reader = resp.into_reader();
+    let mut file = std::fs::File::create(dest).map_err(|e| format!("create file: {e}"))?;
+    let mut buf = vec![0u8; 65536];
+    let mut downloaded = 0u64;
+    let mut header = [0u8; 2];
+    let mut header_len = 0usize;
+    loop {
+        let n = reader.read(&mut buf).map_err(|e| format!("read stream: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        if header_len < 2 {
+            let copy = (2 - header_len).min(n);
+            header[header_len..header_len + copy].copy_from_slice(&buf[..copy]);
+            header_len += copy;
+        }
+        file.write_all(&buf[..n])
+            .map_err(|e| format!("write file: {e}"))?;
+        downloaded += n as u64;
+        on_progress(downloaded, total);
+    }
+    file.flush().map_err(|e| format!("flush file: {e}"))?;
+    drop(file);
+    if downloaded == 0 {
+        let _ = std::fs::remove_file(dest);
+        return Err("downloaded file was empty".to_string());
+    }
+    if require_pe_magic && (header_len < 2 || &header != b"MZ") {
+        let _ = std::fs::remove_file(dest);
+        return Err("downloaded file is not a valid Windows executable".to_string());
+    }
+    Ok(downloaded)
+}
+
+/// Generate a Windows batch helper that waits for `pid` to exit, backs up and
+/// swaps the downloaded executable(s), relaunches HKM DISPLAY CONSOLE, and cleans up.
+pub fn write_updater_script(
+    script_path: &std::path::Path,
+    pid: u32,
+    current_console_exe: &std::path::Path,
+    new_console_exe: &std::path::Path,
+    new_viewer_exe: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let target_dir = current_console_exe
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let viewer_target = target_dir.join("display-viewer.exe");
+    let bak_console = format!("{}.bak", current_console_exe.display());
+    let mut script = String::new();
+    script.push_str("@echo off\r\n");
+    script.push_str("setlocal\r\n");
+    script.push_str(&format!("set \"PID={pid}\"\r\n"));
+    script.push_str(&format!("set \"SRC={}\"\r\n", new_console_exe.display()));
+    script.push_str(&format!("set \"DST={}\"\r\n", current_console_exe.display()));
+    script.push_str(&format!("set \"BAK={bak_console}\"\r\n"));
+    script.push_str("for /L %%I in (1,1,30) do (\r\n");
+    script.push_str("  tasklist /FI \"PID eq %PID%\" /NH 2>nul | findstr /C:\"%PID%\" >nul\r\n");
+    script.push_str("  if errorlevel 1 goto apply\r\n");
+    script.push_str("  timeout /t 1 /nobreak >nul\r\n");
+    script.push_str(")\r\n");
+    script.push_str(":apply\r\n");
+    script.push_str("for /L %%R in (1,1,10) do (\r\n");
+    script.push_str("  if exist \"%BAK%\" del /f /q \"%BAK%\" >nul 2>&1\r\n");
+    script.push_str("  if exist \"%DST%\" move /Y \"%DST%\" \"%BAK%\" >nul 2>&1\r\n");
+    script.push_str("  move /Y \"%SRC%\" \"%DST%\" >nul 2>&1\r\n");
+    script.push_str("  if exist \"%DST%\" goto viewer\r\n");
+    script.push_str("  timeout /t 1 /nobreak >nul\r\n");
+    script.push_str(")\r\n");
+    script.push_str("if exist \"%BAK%\" if not exist \"%DST%\" move /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n");
+    script.push_str(":viewer\r\n");
+    if let Some(v_src) = new_viewer_exe {
+        script.push_str(&format!("set \"VSRC={}\"\r\n", v_src.display()));
+        script.push_str(&format!("set \"VDST={}\"\r\n", viewer_target.display()));
+        script.push_str(&format!("set \"VBAK={}.bak\"\r\n", viewer_target.display()));
+        script.push_str("if exist \"%VSRC%\" (\r\n");
+        script.push_str("  if exist \"%VBAK%\" del /f /q \"%VBAK%\" >nul 2>&1\r\n");
+        script.push_str("  if exist \"%VDST%\" move /Y \"%VDST%\" \"%VBAK%\" >nul 2>&1\r\n");
+        script.push_str("  move /Y \"%VSRC%\" \"%VDST%\" >nul 2>&1\r\n");
+        script.push_str("  if not exist \"%VDST%\" if exist \"%VBAK%\" move /Y \"%VBAK%\" \"%VDST%\" >nul 2>&1\r\n");
+        script.push_str(")\r\n");
+    }
+    script.push_str("start \"\" \"%DST%\"\r\n");
+    script.push_str("del /f /q \"%~f0\" >nul 2>&1\r\n");
+    std::fs::write(script_path, script).map_err(|e| format!("write updater script: {e}"))
+}
+
+/// Write and spawn the detached self-update helper so replacing the running EXE succeeds.
+pub fn launch_updater_and_apply(
+    new_console_exe: &std::path::Path,
+    new_viewer_exe: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let script_path = new_console_exe
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("apply_hkm_update.cmd");
+    write_updater_script(
+        &script_path,
+        std::process::id(),
+        &current_exe,
+        new_console_exe,
+        new_viewer_exe,
+    )?;
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.args(["/C", &script_path.to_string_lossy()]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+    cmd.spawn()
+        .map_err(|e| format!("spawn updater script: {e}"))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Virtual Display Driver (Option 2: UMDF 2 / IddCx 1.4) integration
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct VirtualDisplayStatus {
+    pub package_present: bool,
+    pub installed: bool,
+    pub monitor_count: u32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh: u32,
+    pub driver_dir: Option<std::path::PathBuf>,
+}
+
+pub fn find_driver_dir() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("driver"));
+            if let Some(p1) = dir.parent() {
+                candidates.push(p1.join("driver"));
+                if let Some(p2) = p1.parent() {
+                    candidates.push(p2.join("driver"));
+                }
+            }
+        }
+    }
+    candidates.push(std::path::PathBuf::from("driver"));
+    candidates.push(std::path::PathBuf::from("app").join("driver"));
+    candidates
+        .into_iter()
+        .find(|p| p.join("dist").join("HkmVirtualDisplay.inf").exists())
+}
+
+pub fn virtual_display_status() -> VirtualDisplayStatus {
+    let driver_dir = find_driver_dir();
+    let package_present = driver_dir.is_some();
+    let mut installed = false;
+    let mut monitor_count = 1u32;
+    let mut width = 1920u32;
+    let mut height = 1080u32;
+    let mut refresh = 60u32;
+
+    #[cfg(windows)]
+    {
+        use winreg::enums::*;
+        use winreg::RegKey;
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        if let Ok(k) = hklm.open_subkey("SOFTWARE\\HKMDisplayConsole\\VirtualDisplay") {
+            monitor_count = k.get_value::<u32, _>("MonitorCount").unwrap_or(1).clamp(1, 4);
+            width = k.get_value::<u32, _>("PreferredWidth").unwrap_or(1920);
+            height = k.get_value::<u32, _>("PreferredHeight").unwrap_or(1080);
+            refresh = k.get_value::<u32, _>("PreferredRefresh").unwrap_or(60);
+        }
+        if let Ok(out) = std::process::Command::new("pnputil")
+            .args(["/enum-devices", "/hardwareid", "Root\\HkmVirtualDisplay"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            installed = text.contains("Instance ID:");
+        }
+    }
+
+    VirtualDisplayStatus {
+        package_present,
+        installed,
+        monitor_count,
+        width,
+        height,
+        refresh,
+        driver_dir,
+    }
+}
+
+pub fn launch_virtual_display_script(script_name: &str, script_args: &[String]) -> Result<(), String> {
+    let dir = find_driver_dir().ok_or_else(|| {
+        "Driver package not found (expected driver/dist/HkmVirtualDisplay.inf next to the app)."
+            .to_string()
+    })?;
+    let script = dir.join("scripts").join(script_name);
+    if !script.exists() {
+        return Err(format!("Missing driver script: {}", script.display()));
+    }
+    #[cfg(windows)]
+    {
+        let mut arg_list = format!("-ExecutionPolicy Bypass -File \"{}\"", script.display());
+        for a in script_args {
+            arg_list.push(' ');
+            arg_list.push_str(a);
+        }
+        let ps_cmd = format!(
+            "Start-Process -FilePath powershell.exe -Verb RunAs -ArgumentList '{}'",
+            arg_list.replace('\'', "''")
+        );
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_cmd])
+            .spawn()
+            .map_err(|e| format!("launch elevated script: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = script_args;
+        Err("Virtual display driver management is only supported on Windows.".to_string())
+    }
 }
 
 pub fn extract_version(text: &str) -> String {
@@ -1397,21 +1705,23 @@ mod tests {
     fn parse_update_payload_handles_text_and_github_json() {
         assert_eq!(parse_update_payload("1.0.0\n", "1.0.0"), None);
         assert_eq!(parse_update_payload("0.9.5\n", "1.0.0"), None);
+        let txt = parse_update_payload("1.2.0\n", "1.0.0").expect("plain version");
+        assert_eq!(txt.version, "1.2.0");
+        assert_eq!(txt.release_url, format!("{RELEASES_PAGE_URL}/tag/v1.2.0"));
         assert_eq!(
-            parse_update_payload("1.2.0\n", "1.0.0"),
-            Some((
-                "1.2.0".to_string(),
-                format!("{RELEASES_PAGE_URL}/tag/v1.2.0")
-            ))
+            txt.console_asset_url.as_deref(),
+            Some("https://github.com/abazion6-maker/display-console/releases/download/v1.2.0/display-console.exe")
         );
-        let gh = r#"{"tag_name":"v1.3.4","html_url":"https://github.com/abazion6-maker/display-console/releases/tag/v1.3.4"}"#;
+        let gh = r#"{"tag_name":"v1.3.4","html_url":"https://github.com/abazion6-maker/display-console/releases/tag/v1.3.4","assets":[{"name":"display-console.exe","browser_download_url":"https://example.test/dc.exe"},{"name":"display-viewer.exe","browser_download_url":"https://example.test/dv.exe"}]}"#;
+        let parsed = parse_update_payload(gh, "1.0.0").expect("gh json");
+        assert_eq!(parsed.version, "1.3.4");
         assert_eq!(
-            parse_update_payload(gh, "1.0.0"),
-            Some((
-                "1.3.4".to_string(),
-                "https://github.com/abazion6-maker/display-console/releases/tag/v1.3.4"
-                    .to_string()
-            ))
+            parsed.console_asset_url.as_deref(),
+            Some("https://example.test/dc.exe")
+        );
+        assert_eq!(
+            parsed.viewer_asset_url.as_deref(),
+            Some("https://example.test/dv.exe")
         );
         assert_eq!(parse_update_payload(gh, "v1.3.4"), None);
     }
@@ -1436,15 +1746,63 @@ mod tests {
             }
         });
         let url = format!("http://127.0.0.1:{port}/version.txt");
-        let res = update_check(&url, "1.0.0").expect("http update check");
+        let res = update_check(&url, "1.0.0")
+            .expect("http update check")
+            .expect("newer version");
         handle.join().ok();
-        assert_eq!(
-            res,
-            Some((
-                "1.1.0".to_string(),
-                format!("{RELEASES_PAGE_URL}/tag/v1.1.0")
-            ))
-        );
+        assert_eq!(res.version, "1.1.0");
+        assert_eq!(res.release_url, format!("{RELEASES_PAGE_URL}/tag/v1.1.0"));
+    }
+
+    #[test]
+    fn download_file_and_updater_script_work() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().unwrap().port();
+        let payload = b"MZ-HKM-UPDATE-TEST-PAYLOAD".to_vec();
+        let payload_srv = payload.clone();
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_srv.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&payload_srv);
+                let _ = stream.flush();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("hkm_upd_test_{}", uuid::Uuid::new_v4().simple()));
+        let dest = dir.join("display-console-9.9.9.exe");
+        let mut last_bytes = 0u64;
+        let bytes = download_file_with_progress(
+            &format!("http://127.0.0.1:{port}/display-console.exe"),
+            &dest,
+            true,
+            |d, _t| last_bytes = d,
+        )
+        .expect("download update");
+        handle.join().ok();
+        assert_eq!(bytes, payload.len() as u64);
+        assert_eq!(last_bytes, payload.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+
+        let script = dir.join("apply.cmd");
+        write_updater_script(
+            &script,
+            12345,
+            &dir.join("display-console.exe"),
+            &dest,
+            None,
+        )
+        .expect("write updater script");
+        let text = std::fs::read_to_string(&script).unwrap();
+        assert!(text.contains("PID=12345"));
+        assert!(text.contains("move /Y \"%SRC%\" \"%DST%\""));
+        assert!(text.contains("start \"\" \"%DST%\""));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

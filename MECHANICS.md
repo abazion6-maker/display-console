@@ -1,6 +1,6 @@
 # HKM DISPLAY CONSOLE — Architecture & Mechanics Reference
 
-Version: **1.0.2** · Protocol: **`display-console-1`** · Android Package: **`com.displayconsole.viewer`**
+Version: **1.0.3** · Protocol: **`display-console-1`** · Android Package: **`com.displayconsole.viewer`**
 
 This document describes the architecture, wire protocol, persistence schema, brand theme, animation primitives, validation rules, and update-release configuration of **HKM DISPLAY CONSOLE** and its companion **Display Viewer** (Windows desktop and Android).
 
@@ -14,7 +14,8 @@ This document describes the architecture, wire protocol, persistence schema, bra
 | `display-viewer` | `src/viewer_main.rs` | Desktop viewer client with async LAN discovery and off-thread JPEG decoding |
 | `display_console` library | `src/lib.rs` | Shared `backend`, `db`, `model`, `protocol`, `theme`, and `widgets` modules |
 | `integration_test` | `src/bin/integration_test.rs` | End-to-end TCP server test (bad password rejection, auth, session, frame, stats ack, clean `Bye`) |
-| Android `Display Viewer` | `android/` | Zero-dependency Java viewer (`minSdk 24`, `targetSdk 34`) packaged into `android/dist/DisplayViewer-1.0.2.apk` |
+| Android `Display Viewer` | `android/` | Zero-dependency Java viewer (`minSdk 24`, `targetSdk 34`) packaged into `android/dist/DisplayViewer-1.0.3.apk` |
+| `HkmVirtualDisplay` | `driver/` | Native Windows UMDF 2 / `IddCx 1.4` virtual display driver (`HkmVirtualDisplay.dll`, `.inf`, `.cat`) adding 1–4 extended displays |
 
 ### CLI Flags
 
@@ -38,7 +39,7 @@ Transport: newline-delimited JSON over TCP port **29452** (with automatic fallba
 Announcement format:
 
 ```text
-DISPLAY-CONSOLE v1.0.2 host=<HOSTNAME> ip=<IPV4> port=<BOUND_TCP_PORT>
+DISPLAY-CONSOLE v1.0.3 host=<HOSTNAME> ip=<IPV4> port=<BOUND_TCP_PORT>
 ```
 
 ### Message Types
@@ -136,8 +137,8 @@ Palette: **HKM Cobalt & Midnight Slate Blue** (`src/theme.rs` and `android/app/s
 
 ## 6. Updates & Releases
 
-- Source of truth version file: [`version.txt`](version.txt) (`1.0.2`)
+- Source of truth version file: [`version.txt`](version.txt) (`1.0.3`)
 - Default update check URL: `https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt`
-- Also supports GitHub Releases JSON payloads (`tag_name`, `html_url`), e.g. `https://api.github.com/repos/abazion6-maker/display-console/releases/latest` via `HKM_UPDATE_URL`.
-- When a newer semantic version is found, the footer surfaces **Update \<ver\> ready** and opens the matching release page at `https://github.com/abazion6-maker/display-console/releases/tag/v<ver>` (or the payload's `html_url`).
+- Also supports GitHub Releases JSON payloads (`tag_name`, `html_url`, `assets[]`), e.g. `https://api.github.com/repos/abazion6-maker/display-console/releases/latest` via `HKM_UPDATE_URL`.
+- When a newer version is found, the footer shows **Install v\<ver\>**; clicking it auto-downloads `display-console.exe` (and `display-viewer.exe` when available) with live progress, verifies the PE `MZ` header, launches a detached `apply_hkm_update.cmd` helper that waits for the running PID, swaps EXEs with `.bak` backups, relaunches the app, and exits cleanly.
 - Release notes: [`RELEASE_NOTES.md`](RELEASE_NOTES.md)

@@ -420,21 +420,33 @@ impl ConsoleApp {
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.horizontal(|ui| {
-                            if self.state.update_available {
-                                if action_button(
+                            if self.state.update_downloading || self.state.update_installing {
+                                ui.label(
+                                    RichText::new(&self.state.update_progress_label)
+                                        .size(10.5)
+                                        .color(ACCENT_BRIGHT),
+                                );
+                                let bar = egui::ProgressBar::new(self.state.update_progress)
+                                    .desired_width(110.0)
+                                    .fill(ACCENT);
+                                ui.add(bar);
+                            } else if self.state.update_available {
+                                if accent_button(
                                     ui,
-                                    &format!("Update {} ready", self.state.update_version),
+                                    &format!("Install v{}", self.state.update_version),
                                 )
+                                .on_hover_text("Automatically downloads and installs the update, then restarts HKM DISPLAY CONSOLE")
                                 .clicked()
                                 {
-                                    let msi = self.state.update_msi.clone();
+                                    self.state.start_update_download_and_install();
+                                }
+                                if self.state.update_error.is_some()
+                                    && action_button(ui, "Release page").clicked()
+                                {
+                                    let url = self.state.update_msi.clone();
                                     let _ = std::thread::spawn(move || {
-                                        let _ = webbrowser::open(&msi);
+                                        let _ = webbrowser::open(&url);
                                     });
-                                    self.state.notice = Some(model::Notice::ok(format!(
-                                        "Opening update {}...",
-                                        self.state.update_version
-                                    )));
                                 }
                             } else if self.state.update_checking {
                                 ui.label(
@@ -458,13 +470,15 @@ impl ConsoleApp {
                                     .color(ACCENT_BRIGHT),
                                 );
                             }
-                            let btn_label = if self.state.update_checking {
-                                "Checking..."
-                            } else {
-                                "Check updates"
-                            };
-                            if action_button(ui, btn_label).clicked() {
-                                self.state.check_for_updates();
+                            if !self.state.update_downloading && !self.state.update_installing {
+                                let btn_label = if self.state.update_checking {
+                                    "Checking..."
+                                } else {
+                                    "Check updates"
+                                };
+                                if action_button(ui, btn_label).clicked() {
+                                    self.state.check_for_updates();
+                                }
                             }
                         });
                     });
@@ -621,6 +635,11 @@ impl eframe::App for ConsoleApp {
             }
         }
         self.state.apply_pending_update_result();
+        if self.state.update_should_close {
+            self.state.update_should_close = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         self.state.tick();
         self.handle_screenshot(ctx);
 
@@ -683,6 +702,8 @@ impl eframe::App for ConsoleApp {
             ctx.request_repaint();
         } else if self.state.needs_animation()
             || self.state.diag_progress.is_some()
+            || self.state.update_downloading
+            || self.state.update_checking
             || self.state.effective_server_running()
         {
             ctx.request_repaint_after(Duration::from_millis(33));

@@ -4,6 +4,8 @@
 /android/app/build/
 /.gradle/
 /shots/
+/driver/build/
+/driver/certs/
 *.db
 *.db-journal
 *.log

@@ -31,7 +31,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// Update-check result delivery (thread -> UI)
+// Update-check, auto-download & auto-install delivery (thread -> UI)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,16 +44,34 @@ pub enum UpdateResultKind {
 pub struct UpdateResultMsg {
     pub kind: UpdateResultKind,
     pub version: String,
-    pub msi: String,
+    pub release_url: String,
+    pub console_asset_url: Option<String>,
+    pub viewer_asset_url: Option<String>,
     pub error: Option<String>,
+}
+
+pub enum UpdateDownloadMsg {
+    Progress { downloaded: u64, total: u64, label: String },
+    Ready {
+        version: String,
+        console_path: PathBuf,
+        viewer_path: Option<PathBuf>,
+    },
+    Error(String),
 }
 
 use std::sync::OnceLock;
 pub static UPDATE_CELL: OnceLock<std::sync::Mutex<Option<UpdateResultMsg>>> =
     OnceLock::new();
+pub static UPDATE_DL_CELL: OnceLock<std::sync::Mutex<Option<UpdateDownloadMsg>>> =
+    OnceLock::new();
 
 pub fn update_cell() -> &'static std::sync::Mutex<Option<UpdateResultMsg>> {
     UPDATE_CELL.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+pub fn update_dl_cell() -> &'static std::sync::Mutex<Option<UpdateDownloadMsg>> {
+    UPDATE_DL_CELL.get_or_init(|| std::sync::Mutex::new(None))
 }
 
 /// Generate an 8-character uppercase hexadecimal access code (0-9, A-F).
@@ -693,14 +711,26 @@ pub struct State {
     pub confirm: Option<ConfirmDialog>,
     pub notice: Option<Notice>,
 
-    // Update check (production readiness)
+    // Update check + auto-download / auto-install
     pub update_url: String,
     pub update_checked: bool,
     pub update_available: bool,
     pub update_version: String,
     pub update_msi: String,
+    pub update_console_asset_url: Option<String>,
+    pub update_viewer_asset_url: Option<String>,
     pub update_checking: bool,
+    pub update_downloading: bool,
+    pub update_installing: bool,
+    pub update_progress: f32,
+    pub update_progress_label: String,
+    pub update_should_close: bool,
     pub update_error: Option<String>,
+
+    // Virtual Display Driver (Option 2: UMDF 2 / IddCx 1.4)
+    pub vdd_status: crate::backend::VirtualDisplayStatus,
+    pub vdd_monitor_count: u32,
+    pub vdd_preset_idx: usize,
 }
 
 impl State {
@@ -715,6 +745,14 @@ impl State {
         expanded.insert(NavGroup::Conn);
         expanded.insert(NavGroup::Videowall);
         expanded.insert(NavGroup::Diag);
+        let vdd_status = crate::backend::virtual_display_status();
+        let vdd_monitor_count = vdd_status.monitor_count.clamp(1, 4);
+        let vdd_preset_idx = match (vdd_status.width, vdd_status.height) {
+            (1280, 720) => 0,
+            (1600, 900) => 1,
+            (2560, 1440) => 3,
+            _ => 2,
+        };
         let mut s = Self {
             page: Page::Control,
             expanded,
@@ -779,8 +817,18 @@ impl State {
             update_available: false,
             update_version: String::new(),
             update_msi: String::new(),
+            update_console_asset_url: None,
+            update_viewer_asset_url: None,
             update_checking: false,
+            update_downloading: false,
+            update_installing: false,
+            update_progress: 0.0,
+            update_progress_label: String::new(),
+            update_should_close: false,
             update_error: None,
+            vdd_status,
+            vdd_monitor_count,
+            vdd_preset_idx,
         };
         if let Some(d) = db {
             s.load_from_db(d);
@@ -2281,12 +2329,34 @@ impl State {
         self.troubleshoot_results = Some(self.compute_troubleshoot());
     }
 
-    // ---------- Update check ----------
+    // ---------- Virtual Display Driver (Option 2) ----------
+
+    pub fn refresh_vdd_status(&mut self) {
+        self.vdd_status = crate::backend::virtual_display_status();
+        self.vdd_monitor_count = self.vdd_status.monitor_count.clamp(1, 4);
+        self.vdd_preset_idx = match (self.vdd_status.width, self.vdd_status.height) {
+            (1280, 720) => 0,
+            (1600, 900) => 1,
+            (2560, 1440) => 3,
+            _ => 2,
+        };
+    }
+
+    pub fn vdd_preset_dims(idx: usize) -> (u32, u32, u32) {
+        match idx {
+            0 => (1280, 720, 60),
+            1 => (1600, 900, 60),
+            3 => (2560, 1440, 60),
+            _ => (1920, 1080, 60),
+        }
+    }
+
+    // ---------- Update check, auto-download & auto-install ----------
 
     /// Run the update check off-thread. The result is delivered into the
     /// shared static cell; `apply_pending_update_result` reads it next frame.
     pub fn check_for_updates(&mut self) {
-        if self.update_checking {
+        if self.update_checking || self.update_downloading || self.update_installing {
             return;
         }
         self.update_checking = true;
@@ -2295,22 +2365,28 @@ impl State {
         let local = crate::backend::APP_VERSION.to_string();
         std::thread::spawn(move || {
             let msg = match crate::backend::update_check(&url, &local) {
-                Ok(Some((version, msi))) => UpdateResultMsg {
+                Ok(Some(info)) => UpdateResultMsg {
                     kind: UpdateResultKind::Available,
-                    version,
-                    msi,
+                    version: info.version,
+                    release_url: info.release_url,
+                    console_asset_url: info.console_asset_url,
+                    viewer_asset_url: info.viewer_asset_url,
                     error: None,
                 },
                 Ok(None) => UpdateResultMsg {
                     kind: UpdateResultKind::UpToDate,
                     version: String::new(),
-                    msi: String::new(),
+                    release_url: String::new(),
+                    console_asset_url: None,
+                    viewer_asset_url: None,
                     error: None,
                 },
                 Err(e) => UpdateResultMsg {
                     kind: UpdateResultKind::Error,
                     version: String::new(),
-                    msi: String::new(),
+                    release_url: String::new(),
+                    console_asset_url: None,
+                    viewer_asset_url: None,
                     error: Some(e),
                 },
             };
@@ -2318,42 +2394,203 @@ impl State {
         });
     }
 
-    /// Called every frame: apply a pending update-check result if one arrived.
+    /// Download the selected update binary (plus Display Viewer if published)
+    /// off-thread, then automatically launch the updater helper to install & restart.
+    pub fn start_update_download_and_install(&mut self) {
+        if self.update_downloading || self.update_installing {
+            return;
+        }
+        let Some(console_url) = self.update_console_asset_url.clone() else {
+            self.update_error = Some("No downloadable binary URL found for this release.".to_string());
+            self.notice = Some(Notice::error("No downloadable update binary URL found."));
+            return;
+        };
+        let viewer_url = self.update_viewer_asset_url.clone();
+        let version = self.update_version.clone();
+        self.update_downloading = true;
+        self.update_progress = 0.0;
+        self.update_progress_label = format!("Starting download v{version}...");
+        self.update_error = None;
+        self.notice = Some(Notice::ok(format!(
+            "Downloading HKM DISPLAY CONSOLE v{version} — it will install and restart automatically..."
+        )));
+
+        std::thread::spawn(move || {
+            let dir = std::env::temp_dir().join("hkm-display-console-update");
+            let console_dest = dir.join(format!("display-console-{version}.exe"));
+            let res = crate::backend::download_file_with_progress(
+                &console_url,
+                &console_dest,
+                true,
+                |downloaded, total| {
+                    let label = if total > 0 {
+                        let pct = (downloaded as f64 / total as f64 * 100.0).min(100.0);
+                        format!("Downloading v{version} ({pct:.0}%)")
+                    } else {
+                        format!(
+                            "Downloading v{version} ({:.1} MB)",
+                            downloaded as f64 / 1_048_576.0
+                        )
+                    };
+                    update_dl_cell()
+                        .lock()
+                        .unwrap()
+                        .replace(UpdateDownloadMsg::Progress {
+                            downloaded,
+                            total,
+                            label,
+                        });
+                },
+            );
+            let console_path = match res {
+                Ok(_) => console_dest,
+                Err(e) => {
+                    update_dl_cell()
+                        .lock()
+                        .unwrap()
+                        .replace(UpdateDownloadMsg::Error(e));
+                    return;
+                }
+            };
+
+            let mut viewer_path = None;
+            if let Some(v_url) = viewer_url {
+                let viewer_dest = dir.join(format!("display-viewer-{version}.exe"));
+                if crate::backend::download_file_with_progress(
+                    &v_url,
+                    &viewer_dest,
+                    true,
+                    |downloaded, total| {
+                        let label = if total > 0 {
+                            let pct = (downloaded as f64 / total as f64 * 100.0).min(100.0);
+                            format!("Downloading viewer v{version} ({pct:.0}%)")
+                        } else {
+                            format!(
+                                "Downloading viewer v{version} ({:.1} MB)",
+                                downloaded as f64 / 1_048_576.0
+                            )
+                        };
+                        update_dl_cell()
+                            .lock()
+                            .unwrap()
+                            .replace(UpdateDownloadMsg::Progress {
+                                downloaded,
+                                total,
+                                label,
+                            });
+                    },
+                )
+                .is_ok()
+                {
+                    viewer_path = Some(viewer_dest);
+                }
+            }
+
+            update_dl_cell()
+                .lock()
+                .unwrap()
+                .replace(UpdateDownloadMsg::Ready {
+                    version,
+                    console_path,
+                    viewer_path,
+                });
+        });
+    }
+
+    /// Called every frame: apply pending update-check and download/install events.
     pub fn apply_pending_update_result(&mut self) {
-        let arrived = update_cell().lock().unwrap().take();
-        let Some(msg) = arrived else { return };
-        self.update_checking = false;
-        match msg.kind {
-            UpdateResultKind::Available => {
-                self.update_available = true;
-                self.update_version = msg.version.clone();
-                self.update_msi = msg.msi;
-                self.update_error = None;
-                self.notice = Some(Notice::ok(format!(
-                    "HKM DISPLAY CONSOLE v{} is available.",
-                    msg.version
-                )));
+        if let Some(msg) = update_cell().lock().unwrap().take() {
+            self.update_checking = false;
+            match msg.kind {
+                UpdateResultKind::Available => {
+                    self.update_available = true;
+                    self.update_version = msg.version.clone();
+                    self.update_msi = msg.release_url;
+                    self.update_console_asset_url = msg.console_asset_url;
+                    self.update_viewer_asset_url = msg.viewer_asset_url;
+                    self.update_error = None;
+                    self.notice = Some(Notice::ok(format!(
+                        "HKM DISPLAY CONSOLE v{} is ready. Click 'Install v{}' to auto-download and install.",
+                        msg.version, msg.version
+                    )));
+                }
+                UpdateResultKind::UpToDate => {
+                    self.update_available = false;
+                    self.update_version = String::new();
+                    self.update_msi = String::new();
+                    self.update_console_asset_url = None;
+                    self.update_viewer_asset_url = None;
+                    self.update_error = None;
+                    let text = format!(
+                        "HKM DISPLAY CONSOLE v{} is up to date.",
+                        crate::backend::APP_VERSION
+                    );
+                    self.control_message = Some(text.clone());
+                    self.notice = Some(Notice::ok(text));
+                }
+                UpdateResultKind::Error => {
+                    self.update_available = false;
+                    let err = msg.error.unwrap_or_default();
+                    self.update_error = Some(err.clone());
+                    self.notice = Some(Notice::error(format!("Update check failed: {err}")));
+                }
             }
-            UpdateResultKind::UpToDate => {
-                self.update_available = false;
-                self.update_version = String::new();
-                self.update_msi = String::new();
-                self.update_error = None;
-                let text = format!(
-                    "HKM DISPLAY CONSOLE v{} is up to date.",
-                    crate::backend::APP_VERSION
-                );
-                self.control_message = Some(text.clone());
-                self.notice = Some(Notice::ok(text));
-            }
-            UpdateResultKind::Error => {
-                self.update_available = false;
-                let err = msg.error.unwrap_or_default();
-                self.update_error = Some(err.clone());
-                self.notice = Some(Notice::error(format!("Update check failed: {err}")));
+            self.update_checked = true;
+        }
+
+        if let Some(dl_msg) = update_dl_cell().lock().unwrap().take() {
+            match dl_msg {
+                UpdateDownloadMsg::Progress {
+                    downloaded,
+                    total,
+                    label,
+                } => {
+                    self.update_progress = if total > 0 {
+                        (downloaded as f32 / total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    self.update_progress_label = label;
+                }
+                UpdateDownloadMsg::Ready {
+                    version,
+                    console_path,
+                    viewer_path,
+                } => {
+                    self.update_downloading = false;
+                    self.update_progress = 1.0;
+                    match crate::backend::launch_updater_and_apply(
+                        &console_path,
+                        viewer_path.as_deref(),
+                    ) {
+                        Ok(()) => {
+                            self.update_installing = true;
+                            self.update_progress_label =
+                                format!("Installing v{version} and restarting...");
+                            self.notice = Some(Notice::ok(format!(
+                                "Update v{version} downloaded — restarting to install automatically..."
+                            )));
+                            self.update_should_close = true;
+                        }
+                        Err(e) => {
+                            self.update_error = Some(e.clone());
+                            self.notice = Some(Notice::error(format!(
+                                "Could not launch updater: {e}"
+                            )));
+                        }
+                    }
+                }
+                UpdateDownloadMsg::Error(err) => {
+                    self.update_downloading = false;
+                    self.update_installing = false;
+                    self.update_progress = 0.0;
+                    self.update_error = Some(err.clone());
+                    self.notice = Some(Notice::error(format!(
+                        "Update download failed: {err}"
+                    )));
+                }
             }
         }
-        self.update_checked = true;
     }
 
     // ---------- First-run tour ----------

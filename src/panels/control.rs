@@ -561,6 +561,120 @@ pub fn ui(
     });
 
     ui.add_space(12.0);
+    section_header(ui, "VIRTUAL DISPLAY DRIVER (EXTENDED SCREEN)");
+    card(ui, |ui| {
+        let installed = state.vdd_status.installed;
+        let package_present = state.vdd_status.package_present;
+        let cur_mc = state.vdd_status.monitor_count;
+        ui.horizontal_wrapped(|ui| {
+            if installed {
+                status_pill(
+                    ui,
+                    &format!("Installed · {} virtual screen(s)", cur_mc),
+                    ACCENT_BRIGHT,
+                );
+            } else if package_present {
+                status_pill(ui, "Package ready · not installed", WARN);
+            } else {
+                status_pill(ui, "Driver package not found", TEXT_MUTED);
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Virtual monitors:")
+                    .size(12.0)
+                    .color(TEXT_SECONDARY),
+            );
+            for count in 1..=4u32 {
+                if tab_button(ui, &count.to_string(), state.vdd_monitor_count == count).clicked() {
+                    state.vdd_monitor_count = count;
+                }
+            }
+            ui.add_space(8.0);
+            let presets = ["1280x720", "1600x900", "1920x1080", "2560x1440"];
+            egui::ComboBox::from_id_salt("vdd_res_preset")
+                .selected_text(presets[state.vdd_preset_idx.min(presets.len() - 1)])
+                .show_ui(ui, |ui| {
+                    for (idx, label) in presets.iter().enumerate() {
+                        if ui.selectable_label(state.vdd_preset_idx == idx, *label).clicked() {
+                            state.vdd_preset_idx = idx;
+                        }
+                    }
+                });
+        });
+        ui.add_space(8.0);
+        let (pw, ph, hz) = State::vdd_preset_dims(state.vdd_preset_idx);
+        let mc = state.vdd_monitor_count;
+        ui.horizontal_wrapped(|ui| {
+            let primary_label = if installed {
+                "Apply & restart virtual screen"
+            } else {
+                "Install virtual display driver"
+            };
+            if ui
+                .add_enabled(
+                    package_present,
+                    egui::Button::new(
+                        RichText::new(primary_label)
+                            .size(12.5)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(ACCENT)
+                    .stroke(Stroke::new(1.0_f32, ACCENT_BRIGHT))
+                    .corner_radius(CornerRadius::same(8))
+                    .min_size(Vec2::new(0.0, 30.0)),
+                )
+                .clicked()
+            {
+                let mut args = vec![
+                    "-MonitorCount".to_string(),
+                    mc.to_string(),
+                    "-Width".to_string(),
+                    pw.to_string(),
+                    "-Height".to_string(),
+                    ph.to_string(),
+                    "-Refresh".to_string(),
+                    hz.to_string(),
+                ];
+                if installed {
+                    args.push("-ConfigureOnly".to_string());
+                }
+                match crate::backend::launch_virtual_display_script("install_driver.ps1", &args) {
+                    Ok(()) => {
+                        state.notice = Some(Notice::ok(
+                            "Launched elevated virtual display installer. Approve UAC, then click Refresh above.",
+                        ));
+                    }
+                    Err(e) => {
+                        state.notice = Some(Notice::error(e));
+                    }
+                }
+            }
+            if installed && danger_button(ui, "Uninstall driver").clicked() {
+                match crate::backend::launch_virtual_display_script("uninstall_driver.ps1", &[]) {
+                    Ok(()) => {
+                        state.notice = Some(Notice::ok(
+                            "Launched elevated virtual display uninstaller.",
+                        ));
+                    }
+                    Err(e) => {
+                        state.notice = Some(Notice::error(e));
+                    }
+                }
+            }
+            if action_button(ui, "Refresh status").clicked() {
+                state.refresh_vdd_status();
+                state.refresh_monitors();
+            }
+        });
+        ui.add_space(6.0);
+        hint_text(
+            ui,
+            "Creates native Windows extended monitors (UMDF 2 / IddCx 1.4). Development builds are test-signed and require Windows Test Signing mode (bcdedit /set testsigning on + reboot).",
+        );
+    });
+
+    ui.add_space(12.0);
     section_header(ui, "CONFIGURATION & MAINTENANCE");
     card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {

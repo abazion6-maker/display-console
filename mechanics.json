@@ -1,7 +1,7 @@
 {
   "product": "HKM DISPLAY CONSOLE",
   "companion": "Display Viewer",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "android_package": "com.displayconsole.viewer",
   "protocol": {
     "name": "display-console-1",
@@ -59,7 +59,11 @@
     "default_url": "https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt",
     "releases_page": "https://github.com/abazion6-maker/display-console/releases",
     "override_env": "HKM_UPDATE_URL",
-    "supported_formats": ["plain version.txt", "GitHub Releases JSON"]
+    "supported_formats": ["plain version.txt", "GitHub Releases JSON"],
+    "auto_download": true,
+    "auto_install": true,
+    "pe_magic_check": true,
+    "updater_helper": "apply_hkm_update.cmd"
   },
   "theme": {
     "name": "HKM Cobalt & Midnight Slate",
@@ -124,7 +128,13 @@
       "name": "Display Viewer (Android)",
       "entry": "android/app/src/main/java/com/displayconsole/viewer/MainActivity.java",
       "stack": "Java (no third-party dependencies), minSdk 24, targetSdk 34",
-      "artifact": "android/dist/DisplayViewer-1.0.2.apk"
+      "artifact": "android/dist/DisplayViewer-1.0.3.apk"
+    },
+    {
+      "name": "HkmVirtualDisplay",
+      "entry": "driver/HkmVirtualDisplay.cpp",
+      "stack": "C++17 + UMDF 2.25 + IddCx 1.4 (WDK 10.0.26100.0)",
+      "artifact": "driver/dist/HkmVirtualDisplay.dll"
     }
   ]
 }

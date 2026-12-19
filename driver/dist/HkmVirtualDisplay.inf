@@ -1,0 +1,62 @@
+;
+; HkmVirtualDisplay.inf
+; UMDF 2 / IddCx 1.4 Indirect Display Driver for HKM DISPLAY CONSOLE
+;
+
+[Version]
+Signature="$Windows NT$"
+Class=Display
+ClassGUID={4d36e968-e325-11ce-bfc1-08002be10318}
+Provider=%ManufacturerName%
+CatalogFile=HkmVirtualDisplay.cat
+DriverVer=12/19/2026,1.0.3.0
+PnpLockdown=1
+
+[Manufacturer]
+%ManufacturerName%=Standard,NTamd64.10.0...17763
+
+[Standard.NTamd64.10.0...17763]
+%DeviceName%=HkmVirtualDisplay_Install, Root\HkmVirtualDisplay
+
+[SourceDisksFiles]
+HkmVirtualDisplay.dll=1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[DestinationDirs]
+UMDriverCopy=13
+
+[HkmVirtualDisplay_Install.NT]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT
+CopyFiles=UMDriverCopy
+
+[HkmVirtualDisplay_Install.NT.HW]
+AddReg = HkmVirtualDisplay_HWAddReg
+
+[HkmVirtualDisplay_HWAddReg]
+HKR,, "UpperFilters", 0x00010008, "IndirectKmd"
+HKR,, "DeviceCharacteristics", 0x10001, 0x0100
+
+[HkmVirtualDisplay_Install.NT.Services]
+Include=WUDFRD.inf
+Needs=WUDFRD.NT.Services
+
+[HkmVirtualDisplay_Install.NT.Wdf]
+UmdfService=HkmVirtualDisplay,HkmVirtualDisplay_UmdfInstall
+UmdfServiceOrder=HkmVirtualDisplay
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[HkmVirtualDisplay_UmdfInstall]
+UmdfLibraryVersion=2.25.0
+ServiceBinary=%13%\HkmVirtualDisplay.dll
+UmdfExtensions = IddCx0104
+
+[UMDriverCopy]
+HkmVirtualDisplay.dll
+
+[Strings]
+ManufacturerName="HKM DISPLAY CONSOLE"
+DiskName="HKM Virtual Display Installation Media"
+DeviceName="HKM Virtual Display Adapter"
