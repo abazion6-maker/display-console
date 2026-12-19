@@ -52,7 +52,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/app_subtitle"
-                android:textColor="#C4E6CC"
+                android:textColor="@color/text_title"
                 android:textSize="10sp"
                 android:maxLines="2" />
         </LinearLayout>
@@ -371,6 +371,7 @@
                 android:layout_height="match_parent"
                 android:background="#000000"
                 android:scaleType="fitCenter"
+                android:focusable="true"
                 android:contentDescription="Desktop stream" />
 
             <LinearLayout
@@ -449,7 +450,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginLeft="10dp"
                         android:layout_marginStart="10dp"
-                        android:text="Tap the picture to hide or show this bar"
+                        android:text="Tap or press OK to toggle bar · Back disconnects"
                         android:textColor="@color/text_muted"
                         android:textSize="10.5sp" />
                 </LinearLayout>

@@ -4,7 +4,9 @@ import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.UiModeManager;
 import android.content.Context;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -61,6 +63,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private static final int STATE_STREAMING = 2;
     private static final int STATE_FAILED = 3;
 
+    private View headerBar;
     private View statusDot;
     private TextView headerStatus;
     private ScrollView connectPanel;
@@ -84,6 +87,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private Button streamDisconnectButton;
 
     private ObjectAnimator pulseAnimator;
+    private boolean isTvDevice;
 
     private final ExecutorService networkPool = Executors.newCachedThreadPool();
     private final ExecutorService decodePool = Executors.newSingleThreadExecutor();
@@ -111,7 +115,10 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         getWindow().setNavigationBarColor(BG_MAIN);
         setContentView(R.layout.activity_main);
 
+        headerBar = findViewById(R.id.headerBar);
         statusDot = findViewById(R.id.statusDot);
+        UiModeManager uiMode = (UiModeManager) getSystemService(Context.UI_MODE_SERVICE);
+        isTvDevice = uiMode != null && uiMode.getCurrentModeType() == Configuration.UI_MODE_TYPE_TELEVISION;
         headerStatus = findViewById(R.id.headerStatus);
         connectPanel = findViewById(R.id.connectPanel);
         statusBanner = findViewById(R.id.statusBanner);
@@ -175,6 +182,9 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             }
         });
 
+        if (isTvDevice) {
+            scanButton.requestFocus();
+        }
         scanConsoles();
     }
 
@@ -196,18 +206,50 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         super.onBackPressed();
     }
 
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (streaming || streamPanel.getVisibility() == View.VISIBLE) {
+            if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+                toggleOverlayAnimated();
+                return true;
+            }
+            if ((keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)
+                    && !streamDisconnectButton.hasFocus()) {
+                toggleOverlayAnimated();
+                return true;
+            }
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    private void setFullscreenImmersive(boolean enabled) {
+        if (Build.VERSION.SDK_INT >= 19) {
+            int flags = enabled
+                    ? (View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
+                    : View.SYSTEM_UI_FLAG_VISIBLE;
+            getWindow().getDecorView().setSystemUiVisibility(flags);
+        }
+    }
+
     private void toggleOverlayAnimated() {
         if (streamOverlay.getVisibility() == View.VISIBLE) {
             streamOverlay.animate().alpha(0f).setDuration(180).withEndAction(new Runnable() {
                 @Override public void run() {
                     streamOverlay.setVisibility(View.GONE);
                     streamOverlay.setAlpha(1f);
+                    if (isTvDevice) streamImage.requestFocus();
                 }
             }).start();
         } else {
             streamOverlay.setAlpha(0f);
             streamOverlay.setVisibility(View.VISIBLE);
             streamOverlay.animate().alpha(1f).setDuration(180).start();
+            streamDisconnectButton.requestFocus();
         }
     }
 
@@ -393,12 +435,20 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             select.setMinimumHeight(dp(34));
             select.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+            select.setFocusable(true);
+            select.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override public void onFocusChange(View v, boolean hasFocus) {
+                    int strokeColor = hasFocus ? ACCENT_BRIGHT : (isSelected ? ACCENT_BRIGHT : BORDER_SOFT);
+                    row.setBackground(rounded(hasFocus ? Color.parseColor("#112547") : BG_CARD_SOFT, strokeColor, hasFocus ? 2 : 1, 9));
+                }
+            });
             select.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     selected = c;
                     updateSelectedLabel();
                     renderConsoles();
-                    setBanner(STATE_IDLE, "Using " + c.ip + ":" + c.port + ". Tap Connect to link.");
+                    setBanner(STATE_IDLE, "Using " + c.ip + ":" + c.port + ". Tap or press Connect to link.");
+                    if (isTvDevice) connectButton.requestFocus();
                 }
             });
             row.addView(select);
@@ -490,13 +540,16 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         }
         streaming = false;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setFullscreenImmersive(false);
         synchronized (frameLock) {
             pendingJpeg = null;
             decodeRunning = false;
         }
         streamImage.setImageBitmap(null);
         streamPanel.setVisibility(View.GONE);
+        headerBar.setVisibility(View.VISIBLE);
         connectPanel.setVisibility(View.VISIBLE);
+        if (isTvDevice) connectButton.requestFocus();
         setHeaderPill(TEXT_MUTED, "Idle", false);
         if (userInitiated) {
             setBanner(STATE_IDLE, "Disconnected.");
@@ -505,6 +558,8 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
 
     private void showStreamPanel() {
         connectPanel.setVisibility(View.GONE);
+        headerBar.setVisibility(View.GONE);
+        setFullscreenImmersive(true);
         streamPanel.setAlpha(0f);
         streamPanel.setVisibility(View.VISIBLE);
         streamPanel.animate().alpha(1f).setDuration(220).start();
@@ -512,6 +567,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         streamOverlay.setVisibility(View.VISIBLE);
         streamStatus.setText("Connected \u00B7 waiting for frames");
         streamStats.setText("0 frames \u00B7 0.0 MB \u00B7 0 ms");
+        streamDisconnectButton.requestFocus();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
@@ -610,8 +666,10 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                 streaming = false;
                 client = null;
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                setFullscreenImmersive(false);
                 if (wasStreaming) {
                     streamPanel.setVisibility(View.GONE);
+                    headerBar.setVisibility(View.VISIBLE);
                     connectPanel.setVisibility(View.VISIBLE);
                     streamImage.setImageBitmap(null);
                 }
@@ -629,7 +687,9 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                 streaming = false;
                 client = null;
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                setFullscreenImmersive(false);
                 streamPanel.setVisibility(View.GONE);
+                headerBar.setVisibility(View.VISIBLE);
                 connectPanel.setVisibility(View.VISIBLE);
                 streamImage.setImageBitmap(null);
                 setHeaderPill(TEXT_MUTED, "Idle", false);

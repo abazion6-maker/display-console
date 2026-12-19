@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "1.0.3";
+pub const APP_VERSION: &str = "1.0.4";
 
 /// Timestamp helper (YYYY-MM-DD HH:MM:SS local time).
 pub fn now_stamp() -> String {

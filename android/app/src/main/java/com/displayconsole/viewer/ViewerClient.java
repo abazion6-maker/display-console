@@ -29,7 +29,7 @@ public final class ViewerClient {
     public static final int TCP_PORT = 29452;
     public static final int DISCOVERY_PORT = 29453;
     public static final String PROTOCOL = "display-console-1";
-    public static final String VERSION = "1.0.3";
+    public static final String VERSION = "1.0.4";
 
     public interface Listener {
         void onStage(String stage, String message);

@@ -1,13 +1,16 @@
-# Display Viewer for Android
+# Display Viewer for Android & Smart TV
 
-Companion Android viewer for **HKM DISPLAY CONSOLE**. It speaks the `display-console-1` protocol: newline-delimited JSON over TCP 29452 (auto-fallback port announced over UDP discovery on 29453), SHA-256 challenge-response (`sha256(salt + password)`), and base64-encoded JPEG frames with live RTT reporting (`ack_seq` / `rtt_ms`).
+Companion Android phone, tablet, and Android/Smart TV viewer for **HKM DISPLAY CONSOLE**. It speaks the `display-console-1` protocol: newline-delimited JSON over TCP 29452 (auto-fallback port announced over UDP discovery on 29453), SHA-256 challenge-response (`sha256(salt + password)`), and base64-encoded JPEG frames with live RTT reporting (`ack_seq` / `rtt_ms`).
 
-- **APK:** [`dist/DisplayViewer-1.0.3.apk`](dist/DisplayViewer-1.0.3.apk) (signed, ready to sideload)
-- **Package:** `com.displayconsole.viewer` · version `1.0.3` · min Android 7.0 (API 24) · target API 34
+- **APK:** [`dist/DisplayViewer-1.0.4.apk`](dist/DisplayViewer-1.0.4.apk) (signed, ready to sideload on phones, tablets, and Android/Smart TV)
+- **Package:** `com.displayconsole.viewer` · version `1.0.4` (`versionCode 5`) · min Android 7.0 (API 24) · target API 34
 - **Permissions:** `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`
+
+![Display Viewer Android TV banner](docs/tv_banner.png)
 
 ## Features
 
+- **Android / Smart TV compatible**: Leanback launcher entry (`LEANBACK_LAUNCHER`), `320x180` `tv_banner.png` (`drawable-xhdpi`), optional touchscreen/Wi-Fi/Leanback hardware feature declarations (works on Ethernet TV boxes without touchscreen), full D-pad focus rings on buttons, inputs, and console rows, initial TV focus on **Scan for consoles**, remote keys (`OK` / `Enter` / `Menu` / `Play-Pause` toggle bar, `Back` disconnects), and sticky immersive fullscreen hiding the header bar while streaming.
 - HKM Cobalt & Midnight Slate Blue theme matching **HKM DISPLAY CONSOLE** (`#09111F`, `#0D192D`, `#0F2752`, `#2563EB`, `#38BDF8`) with animated pulsing status dot and fade transitions on the stream panel and control overlay.
 - Automatic console discovery on the local network (UDP 29453, reads the announced port).
 - Manual console address entry (IP or hostname, optional `:port`), resolved off the UI thread.
@@ -27,10 +30,10 @@ android/
     Base64Codec.java      self-contained Base64 decoder
   app/src/main/res/       layout, HKM Blue colors, strings, theme, drawables, launcher icons
   scripts/build_apk.ps1   aapt2 + javac + d8 + zipalign + apksigner build
-  scripts/make_icons.py   generates HKM Blue launcher icon PNGs (Pillow)
+  scripts/make_icons.py   generates HKM Blue launcher icons + TV banner PNGs (Pillow)
   tools/ProtocolTest.java desktop JVM test for the protocol client
   keystore/display-viewer.jks   development signing key (alias/password: displayviewer)
-  dist/DisplayViewer-1.0.3.apk  signed APK
+  dist/DisplayViewer-1.0.4.apk  signed APK (phone, tablet & Android/Smart TV)
 ```
 
 ## Build
@@ -56,10 +59,10 @@ javac -encoding UTF-8 -d tools\out app\src\main\java\com\displayconsole\viewer\J
 java -cp tools\out ProtocolTest --discover --live "127.0.0.1:29452:"
 ```
 
-## Install on a phone
+## Install on a phone or Android / Smart TV
 
-Copy `dist/DisplayViewer-1.0.3.apk` to the device (or run `adb install dist/DisplayViewer-1.0.3.apk`), allow installation from unknown apps, open **Display Viewer**, and connect using the address and optional access code shown on **HKM DISPLAY CONSOLE** -> **Connect Viewer**.
+Copy `dist/DisplayViewer-1.0.4.apk` to the device (or run `adb install dist/DisplayViewer-1.0.4.apk`), allow installation from unknown apps, open **Display Viewer** from the home screen or TV Leanback row, and connect using the address and optional access code shown on **HKM DISPLAY CONSOLE** -> **Connect Viewer**.
 
 ## Verification note
 
-No Android device or emulator was attached to the build machine, so the APK UI has not yet been visually inspected on physical hardware. Compilation, signing (v2/v3), resource packaging, and live JVM protocol tests are verified.
+No physical Android phone, TV, or emulator was attached to the build machine, so the APK UI and D-pad navigation have not yet been visually inspected on hardware. Compilation, signing (v2/v3), resource packaging, Leanback manifest badging (`aapt2 dump badging`), TV banner rendering, and live JVM protocol tests are verified.
