@@ -4,21 +4,21 @@
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Master icon, ICO, RGBA, mipmaps, TV banner | `python app\scripts\make_hkm_icon.py` | Pass — visually inspected `app/assets/hkm_icon.png` (512×512) and `app/android/docs/tv_banner.png` (`320×180`, balanced margins, `HKM Display Viewer`) |
+| Master icon, ICO, RGBA, mipmaps, TV banner | `python scripts\make_hkm_icon.py` | Pass — visually inspected `assets/hkm_icon.png` (512×512) and `android/docs/tv_banner.png` (`320×180`, balanced margins, `HKM Display Viewer`) |
 | Windows EXE icon embedding | `build.rs` + SDK `10.0.26100.0` `rc.exe` | Pass — linked `hkm_app.res` into both `display-console.exe` and `display-viewer.exe` with no warnings |
 
 ## Android / Smart TV APK (`v1.1.0`)
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Build + `classes.jar` + `d8` + `zipalign` + `apksigner` | `powershell -ExecutionPolicy Bypass -File app\android\scripts\build_apk.ps1` | Pass — `app\android\dist\DisplayViewer-1.1.0.apk` (`268,378 bytes`, `versionCode 6`, `versionName 1.1.0`) |
+| Build + `classes.jar` + `d8` + `zipalign` + `apksigner` | `powershell -ExecutionPolicy Bypass -File android\scripts\build_apk.ps1` | Pass at v1.1.0 — `android\dist\DisplayViewer-1.1.0.apk` (`268,378 bytes`, `versionCode 6`, `versionName 1.1.0`); signer now retired, do not distribute |
 | File SHA-256 | `Get-FileHash -Algorithm SHA256` | `4C462F39D351BC11C9BA0D314C090AF48915AEF15B3EE4E12E785BC250DD3295` |
 | Signature | `apksigner verify` | Pass — v2 `true`, v3 `true`, 1 signer, cert SHA-256 `bdb64c7ebca00bf920996e01ceaa71fcaec8c1a8c8b5ac30fbfc481780b17db4` |
 | Manifest badging | `aapt2 dump badging` | Pass — `application-label:'HKM Display Viewer'`, `banner='res/drawable-xhdpi-v4/tv_banner.png'`, `launchable-activity`, `leanback-launchable-activity`, `REQUEST_INSTALL_PACKAGES`, optional `leanback`/`touchscreen`/`faketouch`/`wifi` |
 
 ## Live Binary Protocol & Latency Benchmark (`ProtocolTest`)
 
-Command: `java -cp app\android\tools\out ProtocolTest --discover --live "127.0.0.1:29480:"`
+Command: `java -cp android\tools\out ProtocolTest --discover --live "127.0.0.1:29480:"` (run from `android/`)
 
 | Metric | v1.0.4 (JSON + Base64) | v1.1.0 (Binary + Ultra-Low) |
 | --- | --- | --- |
@@ -27,6 +27,19 @@ Command: `java -cp app\android\tools\out ProtocolTest --discover --live "127.0.0
 | First frame size | `555,203 B` (`~740 KB` Base64 wire) | `80,856 B` raw binary |
 | Frames 2–3 RTT | `563 ms`, `566 ms` | `10 ms`, `1 ms` |
 | Overall | `PROTOCOL TEST PASSED` | `PROTOCOL TEST PASSED` |
+
+## Post-release audit candidate (`v1.1.1`, 2026-12-19)
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | Pass (`FMT_EXIT=0`, whole repository) |
+| `cargo build --release --offline` | Pass — `display-console.exe` (`10,708,992 B`, SHA-256 `B1F4DC69...`), `display-viewer.exe` (`9,563,648 B`, SHA-256 `DCC0939E...`), 0 warnings |
+| `cargo test --offline --locked` | Pass — `13/13` `display_console` (incl. `ecdh_tcp_and_udp_roundtrip_and_replay_rejection`), 0 failed |
+| `integration_test.exe` (port `29487`) | Pass — plaintext viewer rejected, wrong password rejected inside E2EE, encrypted challenge/session (`sas=6A53DD`, `encrypted=true`), `77,085 B` JPEG frame, `INTEGRATION TEST PASSED` |
+| Signed Android APK build (`apksigner` + `aapt2`) | Pass — `android/dist/DisplayViewer-1.1.1.apk` (`280,528 bytes`, SHA-256 `C5918CF3A57D39D43FE03257955C1C85EC676C2C451F01ADC7A58E2A9BCB6B76`, v2/v3 verified, replacement signer `4C:0A:B3:FD:...:D7:58`, `versionCode='7'`, `versionName='1.1.1'`, `REQUEST_INSTALL_PACKAGES`, Leanback + optional TV features) |
+| Live Java-to-Rust E2EE `ProtocolTest` (`127.0.0.1:29488`, protection OFF) | Pass — `21/21` unit checks, UDP discovery (`v1.1.1`), `binary=true encrypted=true sas=EE1393`, 3 encrypted frames (`122,682 B`, `126,033 B`, `125,933 B`, RTT `13–22 ms`), `PROTOCOL TEST PASSED` |
+| `git diff --check` | Pass (`DIFF_CHECK_EXIT=0`) |
+| Physical Android/TV, acoustic audio & driver checks | Not run — no device or signed production driver available |
 
 ## Rust unit tests, integration test & release build
 

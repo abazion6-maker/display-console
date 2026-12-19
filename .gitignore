@@ -6,6 +6,14 @@
 /shots/
 /driver/build/
 /driver/certs/
+/android/dist/*.apk
+/android/dist/*-unsigned.apk
+*.jks
+*.p12
+*.pfx
+*.keystore
+*.pass
+*.password
 *.db
 *.db-journal
 *.log

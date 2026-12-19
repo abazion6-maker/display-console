@@ -1,18 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod audio;
-mod backend;
-mod db;
-mod model;
+pub use display_console::{audio, backend, crypto, db, model, protocol, theme, widgets};
 mod panels;
-mod protocol;
-mod theme;
-mod widgets;
 
 use eframe::egui;
 use egui::{
-    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Pos2, Rect, RichText,
-    Sense, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Pos2, Rect, RichText, Sense,
+    Stroke, Ui, Vec2,
 };
 use model::*;
 use std::path::PathBuf;
@@ -122,6 +116,7 @@ struct ConsoleApp {
     db: Option<crate::db::Db>,
     last_saved_fp: String,
     preview_target: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    preview_enabled: std::sync::Arc<std::sync::atomic::AtomicBool>,
     preview_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     preview_rx: std::sync::mpsc::Receiver<Result<(u32, String, u32, u32, Vec<u8>), String>>,
     preview_tex: Option<egui::TextureHandle>,
@@ -204,21 +199,33 @@ impl ConsoleApp {
             state.effective_preview_monitor_id(),
         ));
         let preview_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (preview_tx, preview_rx) = std::sync::mpsc::channel();
+        let preview_enabled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(matches!(
+            state.page,
+            Page::Control | Page::Connections
+        )));
+        let (preview_tx, preview_rx) = std::sync::mpsc::sync_channel(1);
         {
             let target_bg = preview_target.clone();
+            let enabled_bg = preview_enabled.clone();
             let stop_bg = preview_stop.clone();
             let _ = std::thread::Builder::new()
                 .name("hkm-preview".into())
                 .spawn(move || {
                     while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                        if !enabled_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_secs(1));
+                            continue;
+                        }
                         let mid = target_bg.load(std::sync::atomic::Ordering::Relaxed);
                         let req = if mid > 0 { Some(mid) } else { None };
                         let res = crate::backend::capture_preview_rgba(req, 520);
-                        if preview_tx.send(res).is_err() {
-                            break;
+                        match preview_tx.try_send(res) {
+                            Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
+                            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
                         }
-                        for _ in 0..9 {
+                        // A one-frame-per-second preview keeps the dashboard useful while
+                        // leaving capture and JPEG work dormant on unrelated pages.
+                        for _ in 0..19 {
                             if stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
                             }
@@ -241,6 +248,7 @@ impl ConsoleApp {
             db,
             last_saved_fp,
             preview_target,
+            preview_enabled,
             preview_stop,
             preview_rx,
             preview_tex: None,
@@ -310,7 +318,11 @@ impl ConsoleApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    paint_hkm_logo(ui, if compact { 32.0 } else { 40.0 }, self.state.effective_server_running());
+                    paint_hkm_logo(
+                        ui,
+                        if compact { 32.0 } else { 40.0 },
+                        self.state.effective_server_running(),
+                    );
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
                         if compact {
@@ -339,9 +351,15 @@ impl ConsoleApp {
                         let (color, bg) = if self.state.is_switching() {
                             (WARN, Color32::from_rgba_unmultiplied(245, 158, 11, 32))
                         } else if active {
-                            (ACCENT_BRIGHT, Color32::from_rgba_unmultiplied(56, 189, 248, 32))
+                            (
+                                ACCENT_BRIGHT,
+                                Color32::from_rgba_unmultiplied(56, 189, 248, 32),
+                            )
                         } else {
-                            (TEXT_MUTED, Color32::from_rgba_unmultiplied(100, 118, 148, 32))
+                            (
+                                TEXT_MUTED,
+                                Color32::from_rgba_unmultiplied(100, 118, 148, 32),
+                            )
                         };
                         Frame::NONE
                             .fill(bg)
@@ -522,14 +540,20 @@ impl ConsoleApp {
                             .zip(self.preview_meta.as_ref())
                             .map(|(tex, (mid, name, w, h))| (tex, *mid, name.as_str(), *w, *h));
                         match state.page {
-                            Page::Control => {
-                                panels::control::ui(ui, state, preview_snap, self.preview_error.as_deref())
-                            }
+                            Page::Control => panels::control::ui(
+                                ui,
+                                state,
+                                preview_snap,
+                                self.preview_error.as_deref(),
+                            ),
                             Page::ConnectViewer => panels::connect::ui(ui, state),
                             Page::Interfaces(tab) => panels::interfaces::ui(ui, state, tab),
-                            Page::Connections => {
-                                panels::connections::ui(ui, state, preview_snap, self.preview_error.as_deref())
-                            }
+                            Page::Connections => panels::connections::ui(
+                                ui,
+                                state,
+                                preview_snap,
+                                self.preview_error.as_deref(),
+                            ),
                             Page::Videowall => panels::videowall::ui(ui, state),
                             Page::Diagnostics
                             | Page::Incompatible
@@ -572,7 +596,10 @@ fn paint_hkm_logo(ui: &mut Ui, size: f32, active: bool) {
         ui.painter().rect_stroke(
             rect.expand(1.5),
             CornerRadius::same(11),
-            Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(56, 189, 248, alpha)),
+            Stroke::new(
+                1.4_f32,
+                Color32::from_rgba_unmultiplied(56, 189, 248, alpha),
+            ),
             egui::StrokeKind::Outside,
         );
     }
@@ -585,9 +612,7 @@ impl eframe::App for ConsoleApp {
             server.set_password(&self.state.password);
             server.set_require_password(self.state.encryption_enabled);
             server.set_online(self.state.effective_server_running());
-            server.set_discovery(
-                self.state.effective_server_running() && self.state.lan_enabled,
-            );
+            server.set_discovery(self.state.effective_server_running() && self.state.lan_enabled);
             server.set_default_monitor(self.state.default_monitor_id);
             server.set_latency_profile(self.state.latency_profile);
             server.set_audio_enabled(self.state.audio_enabled);
@@ -600,6 +625,10 @@ impl eframe::App for ConsoleApp {
             self.state.effective_preview_monitor_id(),
             std::sync::atomic::Ordering::Relaxed,
         );
+        self.preview_enabled.store(
+            matches!(self.state.page, Page::Control | Page::Connections),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let mut latest_preview = None;
         while let Ok(res) = self.preview_rx.try_recv() {
             latest_preview = Some(res);
@@ -607,10 +636,8 @@ impl eframe::App for ConsoleApp {
         if let Some(res) = latest_preview {
             match res {
                 Ok((mid, name, w, h, rgba)) => {
-                    let img = egui::ColorImage::from_rgba_unmultiplied(
-                        [w as usize, h as usize],
-                        &rgba,
-                    );
+                    let img =
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
                     if let Some(tex) = &mut self.preview_tex {
                         tex.set(img, egui::TextureOptions::LINEAR);
                     } else {
@@ -681,9 +708,7 @@ impl eframe::App for ConsoleApp {
                                 pulse_dot(ui, color, true);
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(&notice.text)
-                                            .size(12.5)
-                                            .color(TEXT_PRIMARY),
+                                        RichText::new(&notice.text).size(12.5).color(TEXT_PRIMARY),
                                     )
                                     .wrap(),
                                 );
@@ -698,11 +723,12 @@ impl eframe::App for ConsoleApp {
             || self.state.diag_progress.is_some()
             || self.state.update_downloading
             || self.state.update_checking
-            || self.state.effective_server_running()
+            || (self.state.effective_server_running()
+                && self.state.clients.iter().any(|client| client.connected))
         {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(250));
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 

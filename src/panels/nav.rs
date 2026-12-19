@@ -141,13 +141,8 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             state.diagnostic_on,
         )
         .then(|| state.page = Page::Diagnostics);
-        sub_item(
-            ui,
-            "System Info",
-            state.page == Page::SystemInfo,
-            true,
-        )
-        .then(|| state.page = Page::SystemInfo);
+        sub_item(ui, "System Info", state.page == Page::SystemInfo, true)
+            .then(|| state.page = Page::SystemInfo);
         sub_item(
             ui,
             "Incompatible Apps",
@@ -155,13 +150,8 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             !state.incompatible_flags.iter().any(|&f| f),
         )
         .then(|| state.page = Page::Incompatible);
-        sub_item(
-            ui,
-            "Security Software",
-            state.page == Page::Security,
-            true,
-        )
-        .then(|| state.page = Page::Security);
+        sub_item(ui, "Security Software", state.page == Page::Security, true)
+            .then(|| state.page = Page::Security);
     }
 
     if nav_item(
@@ -289,7 +279,11 @@ fn sub_item(ui: &mut Ui, label: &str, selected: bool, active: bool) -> bool {
         Align2::LEFT_CENTER,
         label,
         FontId::new(11.5, egui::FontFamily::Proportional),
-        if selected { Color32::WHITE } else { TEXT_SECONDARY },
+        if selected {
+            Color32::WHITE
+        } else {
+            TEXT_SECONDARY
+        },
     );
     resp.clicked()
 }
@@ -303,9 +297,7 @@ fn nav_item(
 ) -> egui::Response {
     let available = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(available, 32.0), Sense::click());
-    let anim = ui
-        .ctx()
-        .animate_bool_with_time(resp.id, selected, 0.16);
+    let anim = ui.ctx().animate_bool_with_time(resp.id, selected, 0.16);
     let painter = ui.painter();
     if selected || anim > 0.02 {
         let fill = Color32::from_rgba_unmultiplied(37, 99, 235, (52.0 * anim).max(16.0) as u8);

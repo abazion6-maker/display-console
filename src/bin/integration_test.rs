@@ -1,10 +1,12 @@
-//! End-to-end protocol test: starts the HKM DISPLAY CONSOLE TCP server with a
-//! known password, connects as a viewer client, verifies wrong-password rejection,
-//! completes the valid handshake, reads a JPEG frame, sends Stats ack, and
-//! verifies Server-OFF transition closes active streams cleanly.
+//! End-to-end encrypted protocol test: starts the HKM DISPLAY CONSOLE TCP server,
+//! verifies plaintext viewers are rejected when encryption is required, verifies
+//! wrong-password rejection inside the encrypted ECDH P-256 + AES-256-GCM channel,
+//! receives an encrypted binary JPEG frame, sends encrypted Stats ack + Bye, and
+//! confirms clean viewer removal.
 
 use display_console::backend;
-use display_console::protocol::Message;
+use display_console::crypto::{channel_bound_proof, random_nonce_hex, EphemeralKeyPair};
+use display_console::protocol::{Message, FRAME_TAG_JSON, FRAME_TAG_VIDEO};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -14,16 +16,53 @@ fn main() {
     let shared = backend::ServerShared {
         inner: Arc::new(Mutex::new(Default::default())),
     };
-    let password = Arc::new(Mutex::new("A1B2C3D4".to_string()));
+    let password = Arc::new(Mutex::new("A1B2C3D4E5F60718".to_string()));
     let handle = backend::start_server(shared.clone(), password.clone()).expect("start server");
-
     let sock = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), handle.bound_port);
 
-    // 1. Verify wrong password is rejected
+    // 1. Plaintext viewer must be rejected by default.
+    {
+        let mut plain = TcpStream::connect(sock).expect("connect plain");
+        plain
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut br = BufReader::new(plain.try_clone().unwrap());
+        let hello = Message::Hello {
+            protocol: display_console::protocol::PROTOCOL.to_string(),
+            client_id: "plain-client".to_string(),
+            description: "Plaintext Test".to_string(),
+            os: "Windows".to_string(),
+            version: backend::APP_VERSION.to_string(),
+            monitor_id: None,
+            binary_frames: true,
+            audio_port: 0,
+            e2ee: false,
+            client_pub: None,
+            client_nonce: None,
+        };
+        plain
+            .write_all(&display_console::protocol::encode(&hello))
+            .unwrap();
+        plain.flush().unwrap();
+        let mut line = String::new();
+        br.read_line(&mut line).unwrap();
+        match display_console::protocol::decode(line.trim()).unwrap() {
+            Message::Error { message } => {
+                assert!(message.to_lowercase().contains("encrypt"));
+                println!("plaintext viewer rejected ok");
+            }
+            other => panic!("expected Error rejecting plaintext, got {other:?}"),
+        }
+    }
+
+    // 2. Wrong password rejected inside encrypted ECDH P-256 + AES-256-GCM channel.
     {
         let mut bad = TcpStream::connect(sock).expect("connect bad pw");
         bad.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut br = BufReader::new(bad.try_clone().unwrap());
+        let kp = EphemeralKeyPair::generate().unwrap();
+        let c_pub = kp.public_b64.clone();
+        let c_nonce = random_nonce_hex().unwrap();
         let hello = Message::Hello {
             protocol: display_console::protocol::PROTOCOL.to_string(),
             client_id: "bad-pw-client".to_string(),
@@ -31,40 +70,57 @@ fn main() {
             os: "Windows".to_string(),
             version: backend::APP_VERSION.to_string(),
             monitor_id: None,
-            binary_frames: false,
+            binary_frames: true,
             audio_port: 0,
+            e2ee: true,
+            client_pub: Some(c_pub.clone()),
+            client_nonce: Some(c_nonce.clone()),
         };
         bad.write_all(&display_console::protocol::encode(&hello))
             .unwrap();
         bad.flush().unwrap();
         let mut line = String::new();
         br.read_line(&mut line).unwrap();
-        let ch = display_console::protocol::decode(line.trim()).unwrap();
-        let salt = match ch {
-            Message::Challenge { salt, .. } => salt,
-            _ => panic!("expected challenge"),
+        let (salt, s_pub) = match display_console::protocol::decode(line.trim()).unwrap() {
+            Message::Challenge {
+                salt,
+                e2ee: true,
+                server_pub: Some(sp),
+                ..
+            } => (salt, sp),
+            other => panic!("expected encrypted Challenge, got {other:?}"),
         };
-        let wrong_proof = backend::proof(&salt, "00000000");
-        bad.write_all(&display_console::protocol::encode(&Message::Auth {
-            proof: wrong_proof,
-        }))
-        .unwrap();
-        bad.flush().unwrap();
-        let mut auth_line = String::new();
-        br.read_line(&mut auth_line).unwrap();
-        match display_console::protocol::decode(auth_line.trim()).unwrap() {
-            Message::AuthResult { ok: false, .. } => println!("wrong password rejected ok"),
+        let mut crypto = kp
+            .derive_session(false, &salt, &c_nonce, &c_pub, &s_pub)
+            .unwrap();
+        let wrong_proof = channel_bound_proof(&salt, "0000000000000000", &s_pub, &c_pub);
+        let auth_json = serde_json::to_vec(&Message::Auth { proof: wrong_proof }).unwrap();
+        crypto
+            .tx
+            .write_record(&mut bad, FRAME_TAG_JSON, &auth_json)
+            .unwrap();
+        let (tag, payload) = crypto.rx.read_record(&mut br, 65536).unwrap().unwrap();
+        assert_eq!(tag, FRAME_TAG_JSON);
+        match display_console::protocol::decode(std::str::from_utf8(&payload).unwrap().trim())
+            .unwrap()
+        {
+            Message::AuthResult { ok: false, .. } => {
+                println!("wrong password rejected inside E2EE ok")
+            }
             other => panic!("expected AuthResult ok=false, got {other:?}"),
         }
     }
 
-    // 2. Valid viewer client flow
+    // 3. Valid encrypted E2EE viewer flow.
     let mut stream = TcpStream::connect(sock).expect("connect");
     stream
         .set_read_timeout(Some(Duration::from_secs(12)))
         .unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let client_id = "integration-client".to_string();
+    let kp = EphemeralKeyPair::generate().unwrap();
+    let c_pub = kp.public_b64.clone();
+    let c_nonce = random_nonce_hex().unwrap();
 
     let hello = Message::Hello {
         protocol: display_console::protocol::PROTOCOL.to_string(),
@@ -73,8 +129,11 @@ fn main() {
         os: "Windows".to_string(),
         version: backend::APP_VERSION.to_string(),
         monitor_id: None,
-        binary_frames: false,
+        binary_frames: true,
         audio_port: 0,
+        e2ee: true,
+        client_pub: Some(c_pub.clone()),
+        client_nonce: Some(c_nonce.clone()),
     };
     stream
         .write_all(&display_console::protocol::encode(&hello))
@@ -83,78 +142,96 @@ fn main() {
 
     let mut line = String::new();
     reader.read_line(&mut line).expect("read challenge");
-    let challenge = display_console::protocol::decode(line.trim()).expect("decode challenge");
-    let (salt, server_name) = match challenge {
+    let (salt, server_name, s_pub) = match display_console::protocol::decode(line.trim()).unwrap() {
         Message::Challenge {
-            salt, server_name, ..
-        } => (salt, server_name),
-        _ => panic!("expected challenge, got {challenge:?}"),
+            salt,
+            server_name,
+            e2ee: true,
+            server_pub: Some(sp),
+            ..
+        } => (salt, server_name, sp),
+        other => panic!("expected encrypted challenge, got {other:?}"),
     };
-    assert!(!server_name.is_empty(), "server name empty");
-    println!("challenge ok, server_name={server_name}");
-
-    let proof = backend::proof(&salt, "A1B2C3D4");
-    stream
-        .write_all(&display_console::protocol::encode(&Message::Auth { proof }))
+    let mut crypto = kp
+        .derive_session(false, &salt, &c_nonce, &c_pub, &s_pub)
         .unwrap();
-    stream.flush().unwrap();
-    let mut line = String::new();
-    reader.read_line(&mut line).expect("read auth");
-    let auth = display_console::protocol::decode(line.trim()).expect("decode auth");
-    match auth {
+    println!(
+        "encrypted challenge ok, server_name={server_name}, sas={}",
+        crypto.sas
+    );
+
+    let proof = channel_bound_proof(&salt, "A1B2C3D4E5F60718", &s_pub, &c_pub);
+    let auth_json = serde_json::to_vec(&Message::Auth { proof }).unwrap();
+    crypto
+        .tx
+        .write_record(&mut stream, FRAME_TAG_JSON, &auth_json)
+        .unwrap();
+    let (tag, payload) = crypto.rx.read_record(&mut reader, 65536).unwrap().unwrap();
+    assert_eq!(tag, FRAME_TAG_JSON);
+    match display_console::protocol::decode(std::str::from_utf8(&payload).unwrap().trim()).unwrap()
+    {
         Message::AuthResult { ok: true, .. } => println!("auth ok"),
-        Message::AuthResult {
-            ok: false, message, ..
-        } => panic!("auth failed: {message}"),
-        _ => panic!("expected auth result, got {auth:?}"),
+        other => panic!("expected auth ok, got {other:?}"),
     }
 
-    let mut line = String::new();
-    reader.read_line(&mut line).expect("read session");
-    let session = display_console::protocol::decode(line.trim()).expect("decode session");
-    let (w, h, fps, monitors) = match session {
-        Message::Session {
-            width,
-            height,
-            fps,
-            monitors,
-            ..
-        } => (width, height, fps, monitors),
-        _ => panic!("expected session, got {session:?}"),
-    };
-    assert!(w > 0 && h > 0, "bad session geometry {w}x{h}");
-    println!("session ok: {w}x{h} @ {fps} fps ({} monitor(s))", monitors.len());
+    let (tag, payload) = crypto.rx.read_record(&mut reader, 65536).unwrap().unwrap();
+    assert_eq!(tag, FRAME_TAG_JSON);
+    let (w, h, fps, monitors, enc, sas) =
+        match display_console::protocol::decode(std::str::from_utf8(&payload).unwrap().trim())
+            .unwrap()
+        {
+            Message::Session {
+                width,
+                height,
+                fps,
+                monitors,
+                encrypted,
+                sas,
+                ..
+            } => (width, height, fps, monitors, encrypted, sas),
+            other => panic!("expected session, got {other:?}"),
+        };
+    assert!(enc, "session must be marked encrypted");
+    assert_eq!(sas.as_deref(), Some(crypto.sas.as_str()));
+    println!(
+        "session ok: {w}x{h} @ {fps} fps ({} monitor(s), encrypted={enc})",
+        monitors.len()
+    );
 
-    let mut frame_line = String::new();
-    reader.read_line(&mut frame_line).expect("read frame");
-    let frame = display_console::protocol::decode(frame_line.trim()).expect("decode frame");
-    let seq = match frame {
-        Message::Frame { seq, jpeg_b64, .. } => {
-            let bytes = backend::base64_decode(&jpeg_b64);
-            assert!(bytes.len() > 1000, "frame too small: {}", bytes.len());
-            println!("frame ok: seq={seq}, {} bytes", bytes.len());
-            seq
-        }
-        _ => panic!("expected frame, got {frame:?}"),
-    };
-
-    stream
-        .write_all(&display_console::protocol::encode(&Message::Stats {
-            client_id: client_id.clone(),
-            frames_received: 1,
-            bytes_received: 1024,
-            latency_ms: 0.0,
-            ack_seq: seq,
-        }))
+    let (tag, payload) = crypto
+        .rx
+        .read_record(&mut reader, 32 * 1024 * 1024)
+        .unwrap()
         .unwrap();
-    stream.flush().unwrap();
+    assert_eq!(tag, FRAME_TAG_VIDEO);
+    assert!(payload.len() > 1012, "frame too small: {}", payload.len());
+    let seq = u64::from_be_bytes(payload[0..8].try_into().unwrap());
+    let jpeg = &payload[12..];
+    assert_eq!(&jpeg[0..2], &[0xFF, 0xD8]);
+    println!("encrypted video frame ok: seq={seq}, {} bytes", jpeg.len());
 
-    stream
-        .write_all(&display_console::protocol::encode(&Message::Bye {
-            reason: "test done".to_string(),
-        }))
+    let stats_json = serde_json::to_vec(&Message::Stats {
+        client_id: client_id.clone(),
+        frames_received: 1,
+        bytes_received: jpeg.len() as u64,
+        latency_ms: 0.0,
+        ack_seq: seq,
+    })
+    .unwrap();
+    crypto
+        .tx
+        .write_record(&mut stream, FRAME_TAG_JSON, &stats_json)
         .unwrap();
-    stream.flush().unwrap();
+
+    let bye_json = serde_json::to_vec(&Message::Bye {
+        reason: "test done".to_string(),
+    })
+    .unwrap();
+    crypto
+        .tx
+        .write_record(&mut stream, FRAME_TAG_JSON, &bye_json)
+        .unwrap();
+
     let mut removed = false;
     for _ in 0..120 {
         {

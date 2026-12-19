@@ -10,7 +10,7 @@
 //! 48 kHz stereo 16-bit PCM datagrams (`[b"HKMA"][seq: u32 BE][rate_khz: u8][channels: u8][reserved: u16]`).
 
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicU16, Ordering};
 
 pub const TCP_PORT: u16 = 29452;
@@ -26,6 +26,10 @@ pub const AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const AUDIO_CHANNELS: u16 = 2;
 /// 5 ms of stereo 48 kHz PCM = 240 frames = 960 bytes (+ 12 B header = 972 B UDP packet).
 pub const AUDIO_PACKET_FRAMES: usize = 240;
+
+pub const MAX_HANDSHAKE_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_CONTROL_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_LEGACY_FRAME_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 const MAX_BINARY_PAYLOAD: usize = 32 * 1024 * 1024;
 
@@ -79,7 +83,7 @@ impl LatencyProfile {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::UltraLow => "Ultra-Low (720p · 60 fps)",
+            Self::UltraLow => "Ultra-Low (720p · 30 fps)",
             Self::Balanced => "Balanced HD (1080p · 60 fps)",
             Self::Sharp => "Sharp Native (Full res · 30 fps)",
         }
@@ -112,14 +116,16 @@ impl LatencyProfile {
 
     pub fn target_fps(self) -> u32 {
         match self {
-            Self::UltraLow | Self::Balanced => 60,
+            Self::UltraLow => 30,
+            Self::Balanced => 60,
             Self::Sharp => 30,
         }
     }
 
     pub fn tick_ms(self) -> u64 {
         match self {
-            Self::UltraLow | Self::Balanced => 16,
+            Self::UltraLow => 33,
+            Self::Balanced => 16,
             Self::Sharp => 33,
         }
     }
@@ -179,6 +185,12 @@ pub enum Message {
         binary_frames: bool,
         #[serde(default)]
         audio_port: u16,
+        #[serde(default)]
+        e2ee: bool,
+        #[serde(default)]
+        client_pub: Option<String>,
+        #[serde(default)]
+        client_nonce: Option<String>,
     },
     /// Console -> Viewer: challenge after Hello.
     Challenge {
@@ -186,8 +198,12 @@ pub enum Message {
         salt: String,
         server_name: String,
         server_version: String,
+        #[serde(default)]
+        e2ee: bool,
+        #[serde(default)]
+        server_pub: Option<String>,
     },
-    /// Viewer -> Console: password proof (sha256(salt + password)).
+    /// Viewer -> Console: password proof (channel-bound SHA-256 when e2ee is active).
     Auth { proof: String },
     /// Console -> Viewer: result of authentication.
     AuthResult {
@@ -195,7 +211,7 @@ pub enum Message {
         message: String,
         client_id: String,
     },
-    /// Console -> Viewer: session parameters (resolution, fps, monitors, binary & audio flags).
+    /// Console -> Viewer: session parameters (resolution, fps, monitors, binary, audio & E2EE flags).
     Session {
         wall_index: Option<u32>,
         width: u32,
@@ -215,6 +231,10 @@ pub enum Message {
         audio_channels: u16,
         #[serde(default)]
         latency_profile: String,
+        #[serde(default)]
+        encrypted: bool,
+        #[serde(default)]
+        sas: Option<String>,
     },
     /// Viewer -> Console: switch the streamed monitor live (0 = follow console default).
     SelectMonitor { monitor_id: u32 },
@@ -254,15 +274,63 @@ pub fn decode(line: &str) -> Option<Message> {
     serde_json::from_str(line).ok()
 }
 
+/// Read one newline-delimited JSON line without allowing an untrusted peer to grow it forever.
+pub fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut bytes = Vec::with_capacity(max_bytes.min(4096));
+    loop {
+        let (chunk, consumed, found_newline) = {
+            let available = reader.fill_buf()?;
+            if available.is_empty() {
+                if bytes.is_empty() {
+                    return Ok(None);
+                }
+                let line = String::from_utf8(bytes)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+                return Ok(Some(line));
+            }
+            let newline = available.iter().position(|b| *b == b'\n');
+            let consumed = newline.map_or(available.len(), |i| i + 1);
+            if bytes.len().saturating_add(consumed) > max_bytes {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("JSON line exceeds {max_bytes} bytes"),
+                ));
+            }
+            (available[..consumed].to_vec(), consumed, newline.is_some())
+        };
+        bytes.extend_from_slice(&chunk);
+        reader.consume(consumed);
+        if found_newline {
+            let line = String::from_utf8(bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            return Ok(Some(line));
+        }
+    }
+}
+
 /// Write a JSON control message using the binary envelope `[0x01][len: u32 BE][json bytes]`.
 pub fn write_binary_json(w: &mut dyn Write, msg: &Message) -> std::io::Result<()> {
-    let json = serde_json::to_vec(msg).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let json = serde_json::to_vec(msg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     let mut header = [0u8; 5];
     header[0] = FRAME_TAG_JSON;
     header[1..5].copy_from_slice(&(json.len() as u32).to_be_bytes());
     w.write_all(&header)?;
     w.write_all(&json)?;
     w.flush()
+}
+
+/// Encode a binary video frame payload `[seq: u64 BE][rtt_ms_x100: u32 BE][jpeg]` without framing header.
+pub fn encode_binary_video_payload(seq: u64, rtt_ms: f32, jpeg: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(12 + jpeg.len());
+    payload.extend_from_slice(&seq.to_be_bytes());
+    let rtt_x100 = (rtt_ms.max(0.0) * 100.0).min(u32::MAX as f32) as u32;
+    payload.extend_from_slice(&rtt_x100.to_be_bytes());
+    payload.extend_from_slice(jpeg);
+    payload
 }
 
 /// Write a raw JPEG video frame using `[0x02][len: u32 BE][seq: u64 BE][rtt_ms_x100: u32 BE][jpeg]`.
@@ -286,11 +354,23 @@ pub fn write_binary_video(
 
 pub enum BinaryPacket {
     Json(Message),
-    Video { seq: u64, rtt_ms: f32, jpeg: Vec<u8> },
+    Video {
+        seq: u64,
+        rtt_ms: f32,
+        jpeg: Vec<u8>,
+    },
 }
 
 /// Read one binary-enveloped packet from `r`. Returns `Ok(None)` on clean EOF.
 pub fn read_binary_packet(r: &mut dyn Read) -> std::io::Result<Option<BinaryPacket>> {
+    read_binary_packet_with_limit(r, MAX_BINARY_PAYLOAD)
+}
+
+/// Read a binary packet while enforcing a caller-specific payload cap before allocation.
+pub fn read_binary_packet_with_limit(
+    r: &mut dyn Read,
+    max_payload: usize,
+) -> std::io::Result<Option<BinaryPacket>> {
     let mut header = [0u8; 5];
     match r.read_exact(&mut header) {
         Ok(()) => {}
@@ -299,10 +379,10 @@ pub fn read_binary_packet(r: &mut dyn Read) -> std::io::Result<Option<BinaryPack
     }
     let tag = header[0];
     let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-    if len > MAX_BINARY_PAYLOAD {
+    if len > max_payload {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("binary packet too large: {len}"),
+            format!("binary packet too large: {len} (limit {max_payload})"),
         ));
     }
     let mut payload = vec![0u8; len];
@@ -312,7 +392,10 @@ pub fn read_binary_packet(r: &mut dyn Read) -> std::io::Result<Option<BinaryPack
             let text = std::str::from_utf8(&payload)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             let msg = decode(text).ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid json control packet")
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid json control packet",
+                )
             })?;
             Ok(Some(BinaryPacket::Json(msg)))
         }
@@ -379,7 +462,11 @@ mod tests {
         let encoded = String::from_utf8(encode(&f)).unwrap();
         assert!(encoded.ends_with('\n'));
         match decode(encoded.trim()).unwrap() {
-            Message::Frame { seq, jpeg_b64, rtt_ms } => {
+            Message::Frame {
+                seq,
+                jpeg_b64,
+                rtt_ms,
+            } => {
                 assert_eq!(seq, 42);
                 assert_eq!(jpeg_b64, "AAAA");
                 assert!((rtt_ms - 3.5).abs() < 0.01);
@@ -389,7 +476,11 @@ mod tests {
 
         let legacy_stats = r#"{"type":"stats","client_id":"abc","frames_received":5,"bytes_received":100,"latency_ms":1.2}"#;
         match decode(legacy_stats).unwrap() {
-            Message::Stats { ack_seq, frames_received, .. } => {
+            Message::Stats {
+                ack_seq,
+                frames_received,
+                ..
+            } => {
                 assert_eq!(ack_seq, 0);
                 assert_eq!(frames_received, 5);
             }
@@ -398,7 +489,12 @@ mod tests {
 
         let legacy_hello = r#"{"type":"hello","protocol":"display-console-1","client_id":"c1","description":"Phone","os":"Android","version":"1.0.1"}"#;
         match decode(legacy_hello).unwrap() {
-            Message::Hello { monitor_id, binary_frames, audio_port, .. } => {
+            Message::Hello {
+                monitor_id,
+                binary_frames,
+                audio_port,
+                ..
+            } => {
                 assert_eq!(monitor_id, None);
                 assert!(!binary_frames);
                 assert_eq!(audio_port, 0);
@@ -419,7 +515,13 @@ mod tests {
         let mut buf = Vec::new();
         let raw_jpeg = vec![0xFFu8, 0xD8, 0xAA, 0xBB, 0xFF, 0xD9];
         write_binary_video(&mut buf, 99, 12.34, &raw_jpeg).unwrap();
-        write_binary_json(&mut buf, &Message::Bye { reason: "ok".to_string() }).unwrap();
+        write_binary_json(
+            &mut buf,
+            &Message::Bye {
+                reason: "ok".to_string(),
+            },
+        )
+        .unwrap();
 
         let mut cursor = std::io::Cursor::new(buf);
         match read_binary_packet(&mut cursor).unwrap().unwrap() {

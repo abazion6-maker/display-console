@@ -59,15 +59,17 @@ pub fn ui(
         "Inspect live viewer telemetry, wall assignments and persistent session history",
     );
 
-    let mut show_history = ui
-        .data_mut(|d| *d.get_temp_mut_or_default::<bool>(Id::new("conn_show_history")));
+    let mut show_history =
+        ui.data_mut(|d| *d.get_temp_mut_or_default::<bool>(Id::new("conn_show_history")));
     let mut action: Option<ConnAction> = None;
 
     ui.horizontal_wrapped(|ui| {
         if tab_button(
             ui,
             "All Devices",
-            !show_history && state.conn_tab == ConnTab::Root && state.conn_filter == ConnFilter::Root,
+            !show_history
+                && state.conn_tab == ConnTab::Root
+                && state.conn_filter == ConnFilter::Root,
         )
         .clicked()
         {
@@ -98,7 +100,9 @@ pub fn ui(
         if tab_button(
             ui,
             "LAN",
-            !show_history && state.conn_tab == ConnTab::Root && state.conn_filter == ConnFilter::Lan,
+            !show_history
+                && state.conn_tab == ConnTab::Root
+                && state.conn_filter == ConnFilter::Lan,
         )
         .clicked()
         {
@@ -109,7 +113,9 @@ pub fn ui(
         if tab_button(
             ui,
             "USB",
-            !show_history && state.conn_tab == ConnTab::Root && state.conn_filter == ConnFilter::Usb,
+            !show_history
+                && state.conn_tab == ConnTab::Root
+                && state.conn_filter == ConnFilter::Usb,
         )
         .clicked()
         {
@@ -143,7 +149,16 @@ pub fn ui(
                 .color(TEXT_SECONDARY),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if action_button(ui, if state.sort_asc { "Sort A-Z" } else { "Sort Z-A" }).clicked() {
+            if action_button(
+                ui,
+                if state.sort_asc {
+                    "Sort A-Z"
+                } else {
+                    "Sort Z-A"
+                },
+            )
+            .clicked()
+            {
                 action = Some(ConnAction::SortToggle);
             }
             if visible_count > 0 && action_button(ui, "Delete all").clicked() {
@@ -503,7 +518,11 @@ fn render_list(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
         ui.add_space(6.0);
     }
     if !any {
-        ui.label(RichText::new("No devices.").size(12.0).color(TEXT_SECONDARY));
+        ui.label(
+            RichText::new("No devices.")
+                .size(12.0)
+                .color(TEXT_SECONDARY),
+        );
     }
 }
 
@@ -536,7 +555,12 @@ fn client_row(ui: &mut Ui, state: &State, c: &Client, action: &mut Option<ConnAc
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(8), bg);
-    painter.rect_stroke(rect, CornerRadius::same(8), stroke, egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(8),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
     painter.circle_filled(
         egui::pos2(rect.left() + 14.0, rect.top() + 17.0),
         4.0,

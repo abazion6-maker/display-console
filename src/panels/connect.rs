@@ -2,8 +2,8 @@ use crate::model::*;
 use crate::theme::*;
 use crate::widgets::*;
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Frame, Label, Margin, Pos2, RichText, Sense, Stroke,
-    Ui, Vec2,
+    Align2, Color32, CornerRadius, FontId, Frame, Label, Margin, Pos2, RichText, Sense, Stroke, Ui,
+    Vec2,
 };
 
 /// Plain-text summary of everything a viewer needs. Used by the copy button
@@ -22,7 +22,8 @@ pub fn connection_details_text(state: &State) -> String {
          Computer: {host}\n\
          Address: {ip} (same PC: 127.0.0.1)\n\
          Port: {port} (TCP)\n\
-         Password: {password}\n\
+         Access code: {password}\n\
+         Transport: Encrypted (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)\n\
          Server: {}\n\
          Viewer app: HKM Display Viewer (display-viewer)",
         if state.effective_server_running() {
@@ -130,9 +131,12 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             );
             ui.add_space(4.0);
             ui.label(
-                RichText::new(format!("TCP {port} stream · UDP {} discovery", crate::protocol::DISCOVERY_PORT))
-                    .size(11.5)
-                    .color(ACCENT_BRIGHT),
+                RichText::new(format!(
+                    "TCP {port} stream · UDP {} discovery",
+                    crate::protocol::DISCOVERY_PORT
+                ))
+                .size(11.5)
+                .color(ACCENT_BRIGHT),
             );
             ui.add_space(4.0);
             flow_box(
@@ -271,7 +275,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             ui,
             2,
             "Open HKM Display Viewer on your target device",
-            "Use HKM Display Viewer on Windows or DisplayViewer-1.1.0.apk on Android 7.0+ / Smart TV connected to the same Wi-Fi/LAN.",
+            "Use HKM Display Viewer on Windows or the latest HKM Display Viewer APK on Android 7.0+ / Smart TV connected to the same Wi-Fi/LAN.",
         );
         step_row(
             ui,
@@ -283,7 +287,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             ui,
             4,
             "Authenticate & start streaming",
-            "Provide the 8-character code only if password protection is ON, then click Connect. Active streams appear under Devices & Sessions.",
+            "Provide the 16-character access code if password protection is ON, then click Connect. Active streams appear under Devices & Sessions.",
         );
     });
 }
@@ -304,25 +308,15 @@ fn flow_box(ui: &mut Ui, eyebrow: &str, title: &str, subtitle: &str, live: bool)
                 .show(ui, |ui| {
                     ui.set_min_width(183.0);
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(eyebrow)
-                                .size(9.5)
-                                .strong()
-                                .color(if live { ACCENT_BRIGHT } else { WARN }),
-                        );
-                        ui.label(
-                            RichText::new(title)
-                                .size(13.5)
-                                .strong()
-                                .color(TEXT_TITLE),
-                        );
+                        ui.label(RichText::new(eyebrow).size(9.5).strong().color(if live {
+                            ACCENT_BRIGHT
+                        } else {
+                            WARN
+                        }));
+                        ui.label(RichText::new(title).size(13.5).strong().color(TEXT_TITLE));
                         ui.add(
-                            Label::new(
-                                RichText::new(subtitle)
-                                    .size(10.5)
-                                    .color(TEXT_SECONDARY),
-                            )
-                            .wrap(),
+                            Label::new(RichText::new(subtitle).size(10.5).color(TEXT_SECONDARY))
+                                .wrap(),
                         );
                     });
                 });
@@ -339,10 +333,7 @@ fn animated_link_pipe(ui: &mut Ui, top: &str, bottom: &str, live: bool) {
 
     p.line_segment(
         [Pos2::new(x0, cy), Pos2::new(x1, cy)],
-        Stroke::new(
-            2.0_f32,
-            if live { BORDER } else { BORDER_SOFT },
-        ),
+        Stroke::new(2.0_f32, if live { BORDER } else { BORDER_SOFT }),
     );
     if live {
         let t = ui.input(|i| i.time) as f32;

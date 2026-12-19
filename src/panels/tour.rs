@@ -16,7 +16,7 @@ struct TourStep {
 
 const CONTROL_BULLETS: &[&str] = &[
     "Sharing ON listens for HKM Display Viewers over TCP (default port 29452, auto-fallback if busy)",
-    "Password protection uses an 8-character hex code with SHA-256 verification",
+            "Password protection uses a 16-character hex access code with SHA-256 verification",
     "Timeout timers and SQLite snapshot export sit directly below",
 ];
 
@@ -288,16 +288,13 @@ fn draw_card(
                                 .strong()
                                 .color(TEXT_MUTED),
                         );
-                        ui.label(
-                            RichText::new(password_line)
-                                .size(12.5)
-                                .monospace()
-                                .color(if state.encryption_enabled {
-                                    ACCENT_BRIGHT
-                                } else {
-                                    TEXT_SECONDARY
-                                }),
-                        );
+                        ui.label(RichText::new(password_line).size(12.5).monospace().color(
+                            if state.encryption_enabled {
+                                ACCENT_BRIGHT
+                            } else {
+                                TEXT_SECONDARY
+                            },
+                        ));
                     });
                 });
                 ui.add_space(4.0);

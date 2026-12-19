@@ -3,15 +3,11 @@
 //! Display Viewer — desktop viewer client for HKM DISPLAY CONSOLE.
 //!
 //! Discovers HKM DISPLAY CONSOLE hosts on the LAN (UDP 29453, TCP 29452),
-//! authenticates with an optional 8-character access code, and renders the
+//! authenticates with an optional access code, and renders the
 //! streamed desktop frames in real time.
 
-mod audio;
-mod backend;
-mod protocol;
-mod theme;
+pub use display_console::{audio, backend, crypto, protocol, theme, widgets};
 mod viewer;
-mod widgets;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -84,13 +80,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "HKM Display Viewer",
         options,
-        Box::new(move |cc| {
-            Ok(Box::new(ViewerApp::new(
-                cc,
-                shot_path,
-                connect,
-                password,
-            )))
-        }),
+        Box::new(move |cc| Ok(Box::new(ViewerApp::new(cc, shot_path, connect, password)))),
     )
 }

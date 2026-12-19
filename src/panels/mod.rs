@@ -72,15 +72,15 @@ fn confirm_modal(ctx: &Context, state: &mut State) {
             }
             ConfirmKind::DeleteClient { id, name } => {
                 state.delete_clients(&[id]);
-                state.notice = Some(Notice::ok(format!("Removed {} from the device list.", name)));
+                state.notice = Some(Notice::ok(format!(
+                    "Removed {} from the device list.",
+                    name
+                )));
             }
             ConfirmKind::DeleteAll { ids, label } => {
                 let n = ids.len();
                 state.delete_clients(&ids);
-                state.notice = Some(Notice::ok(format!(
-                    "Deleted {} {} device(s).",
-                    n, label
-                )));
+                state.notice = Some(Notice::ok(format!("Deleted {} {} device(s).", n, label)));
             }
         },
         Some(false) => {}

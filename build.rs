@@ -48,7 +48,11 @@ fn find_rc_exe() -> Option<PathBuf> {
         let ver = std::env::var("WindowsSDKVersion").unwrap_or_default();
         let trimmed = ver.trim_end_matches(['\\', '/']);
         if !trimmed.is_empty() {
-            let p = PathBuf::from(&win_sdk).join("bin").join(trimmed).join("x64").join("rc.exe");
+            let p = PathBuf::from(&win_sdk)
+                .join("bin")
+                .join(trimmed)
+                .join("x64")
+                .join("rc.exe");
             if p.exists() {
                 return Some(p);
             }

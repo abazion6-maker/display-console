@@ -202,7 +202,11 @@ fn main_tab(ui: &mut Ui, state: &mut State) {
         kv_row(
             ui,
             "Wall status",
-            if connected { "Connected" } else { "Disconnected" },
+            if connected {
+                "Connected"
+            } else {
+                "Disconnected"
+            },
         );
         kv_row(ui, "Target ID", &target_id);
         kv_row(ui, "Adapter LUID", &luid);
@@ -327,10 +331,7 @@ fn main_tab(ui: &mut Ui, state: &mut State) {
                 let c = &state.clients[ci];
                 let connected = state.effective_connected(c);
                 ui.horizontal(|ui| {
-                    dot(
-                        ui,
-                        if connected { ACCENT_BRIGHT } else { TEXT_MUTED },
-                    );
+                    dot(ui, if connected { ACCENT_BRIGHT } else { TEXT_MUTED });
                     ui.label(
                         RichText::new(format!("{}  ({})", c.description, c.id.to_uppercase()))
                             .size(12.5)
@@ -472,14 +473,7 @@ fn arrangement_tab(ui: &mut Ui, state: &mut State) {
             painter.add(egui::Shape::convex_polygon(
                 corners,
                 fill,
-                Stroke::new(
-                    1.5_f32,
-                    if connected {
-                        ACCENT_BRIGHT
-                    } else {
-                        TEXT_MUTED
-                    },
-                ),
+                Stroke::new(1.5_f32, if connected { ACCENT_BRIGHT } else { TEXT_MUTED }),
             ));
             if cw > 42.0 && ch > 20.0 {
                 let label: String = c

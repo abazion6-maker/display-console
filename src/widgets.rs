@@ -86,8 +86,12 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
             Stroke::new(1.0_f32, BORDER_SOFT)
         };
         ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
-        ui.painter()
-            .rect_stroke(rect, CornerRadius::same(12), stroke, egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(12),
+            stroke,
+            egui::StrokeKind::Inside,
+        );
         let knob_x = egui::lerp((rect.left() + 12.5)..=(rect.right() - 12.5), how);
         let knob_r = if response.hovered() { 8.5 } else { 7.8 };
         ui.painter()
@@ -152,7 +156,10 @@ pub fn dot(ui: &mut Ui, color: Color32) {
 /// Animated HKM shimmer progress bar used for channel/mode transitions and diagnostics.
 pub fn shimmer_progress(ui: &mut Ui, fraction: f32, label: &str) {
     let frac = fraction.clamp(0.0, 1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(560.0), 12.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().min(560.0), 12.0),
+        Sense::hover(),
+    );
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, CornerRadius::same(6), BG_INPUT);
     if frac > 0.0 {
@@ -163,7 +170,8 @@ pub fn shimmer_progress(ui: &mut Ui, fraction: f32, label: &str) {
         // Moving luminous sky-blue wave highlight across the filled bar.
         let t = ui.input(|i| i.time) as f32;
         let sweep_w = 56.0;
-        let sweep_x = filled.left() - sweep_w + ((t * 1.3).fract()) * (filled.width() + sweep_w * 2.0);
+        let sweep_x =
+            filled.left() - sweep_w + ((t * 1.3).fract()) * (filled.width() + sweep_w * 2.0);
         let shimmer = Rect::from_min_size(
             Pos2::new(sweep_x, filled.top()),
             Vec2::new(sweep_w, filled.height()),
@@ -199,10 +207,7 @@ pub fn signal_bars(ui: &mut Ui, active: bool, color: Color32) {
         };
         let bh = rect.height() * h_frac;
         let x = rect.left() + idx as f32 * 5.0 + 1.0;
-        let bar = Rect::from_min_size(
-            Pos2::new(x, rect.bottom() - bh),
-            Vec2::new(3.2, bh),
-        );
+        let bar = Rect::from_min_size(Pos2::new(x, rect.bottom() - bh), Vec2::new(3.2, bh));
         ui.painter().rect_filled(
             bar,
             CornerRadius::same(1),
@@ -222,7 +227,8 @@ pub fn metric_tile(ui: &mut Ui, title: &str, value: &str, sub: &str, accent: Col
             let w = (ui.available_width() - 1.0).max(0.0);
             ui.set_min_width(w);
             let (line, _) = ui.allocate_exact_size(Vec2::new(w, 2.5), Sense::hover());
-            ui.painter().rect_filled(line, CornerRadius::same(2), accent);
+            ui.painter()
+                .rect_filled(line, CornerRadius::same(2), accent);
             ui.add_space(4.0);
             ui.label(RichText::new(title).size(10.5).strong().color(TEXT_MUTED));
             ui.label(RichText::new(value).size(16.5).strong().color(TEXT_TITLE));
@@ -242,20 +248,29 @@ pub fn action_button(ui: &mut Ui, text: &str) -> Response {
 }
 
 pub fn accent_button(ui: &mut Ui, text: &str) -> Response {
-    let btn = Button::new(RichText::new(text).size(13.0).strong().color(Color32::WHITE))
-        .fill(ACCENT)
-        .stroke(Stroke::new(1.0_f32, ACCENT_BRIGHT))
-        .corner_radius(CornerRadius::same(8))
-        .min_size(Vec2::new(0.0, 30.0));
+    let btn = Button::new(
+        RichText::new(text)
+            .size(13.0)
+            .strong()
+            .color(Color32::WHITE),
+    )
+    .fill(ACCENT)
+    .stroke(Stroke::new(1.0_f32, ACCENT_BRIGHT))
+    .corner_radius(CornerRadius::same(8))
+    .min_size(Vec2::new(0.0, 30.0));
     ui.add(btn)
 }
 
 pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
-    let btn = Button::new(RichText::new(text).size(13.0).color(Color32::from_rgb(254, 226, 226)))
-        .fill(Color32::from_rgb(107, 28, 36))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(220, 68, 84)))
-        .corner_radius(CornerRadius::same(8))
-        .min_size(Vec2::new(0.0, 30.0));
+    let btn = Button::new(
+        RichText::new(text)
+            .size(13.0)
+            .color(Color32::from_rgb(254, 226, 226)),
+    )
+    .fill(Color32::from_rgb(107, 28, 36))
+    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(220, 68, 84)))
+    .corner_radius(CornerRadius::same(8))
+    .min_size(Vec2::new(0.0, 30.0));
     ui.add(btn)
 }
 

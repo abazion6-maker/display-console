@@ -321,7 +321,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:text="Encryption password (blank if OFF):"
+                        android:text="Access code (blank only if protection is OFF):"
                         android:textColor="@color/text_secondary"
                         android:textSize="12.5sp" />
 
@@ -342,13 +342,13 @@
                             android:paddingRight="10dp"
                             android:paddingTop="9dp"
                             android:paddingBottom="9dp"
-                            android:hint="8 hex chars"
+                            android:hint="16 hex characters"
                             android:textColor="@color/text_primary"
                             android:textColorHint="@color/text_muted"
                             android:textSize="14sp"
                             android:fontFamily="monospace"
                             android:singleLine="true"
-                            android:maxLength="8"
+                            android:maxLength="16"
                             android:inputType="textCapCharacters|textNoSuggestions"
                             android:imeOptions="actionDone"
                             android:importantForAutofill="no" />
@@ -358,7 +358,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginLeft="9dp"
                             android:layout_marginStart="9dp"
-                            android:text="8 hex chars from HKM Console"
+                            android:text="16 hex characters from HKM Console"
                             android:textColor="@color/text_muted"
                             android:textSize="10.5sp" />
                     </LinearLayout>
@@ -505,7 +505,7 @@
                         android:minHeight="34dp"
                         android:layout_marginLeft="6dp"
                         android:layout_marginStart="6dp"
-                        android:text="Audio: ON"
+                        android:text="Audio: Mute"
                         android:textSize="11sp" />
 
                     <Button
@@ -522,7 +522,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginLeft="10dp"
                         android:layout_marginStart="10dp"
-                        android:text="Tap / OK / Menu · Back disconnects"
+                        android:text="OK / Menu shows controls · Back disconnects"
                         android:textColor="@color/text_muted"
                         android:textSize="10.5sp" />
                 </LinearLayout>

@@ -61,7 +61,10 @@ fn lan_tab(ui: &mut Ui, state: &mut State) {
             );
         } else if !state.server_on {
             ui.add_space(4.0);
-            hint_text(ui, "Switch sharing ON in Dashboard & Control to modify LAN settings.");
+            hint_text(
+                ui,
+                "Switch sharing ON in Dashboard & Control to modify LAN settings.",
+            );
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -101,7 +104,11 @@ fn lan_tab(ui: &mut Ui, state: &mut State) {
             ui.horizontal(|ui| {
                 pulse_dot(
                     ui,
-                    if state.lan_enabled { ACCENT_BRIGHT } else { TEXT_MUTED },
+                    if state.lan_enabled {
+                        ACCENT_BRIGHT
+                    } else {
+                        TEXT_MUTED
+                    },
                     state.lan_enabled && state.server_on,
                 );
                 ui.label(
@@ -113,7 +120,11 @@ fn lan_tab(ui: &mut Ui, state: &mut State) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     status_pill(
                         ui,
-                        if state.lan_enabled { "Enabled" } else { "Disabled" },
+                        if state.lan_enabled {
+                            "Enabled"
+                        } else {
+                            "Disabled"
+                        },
                         if state.lan_enabled {
                             ACCENT_BRIGHT
                         } else {
@@ -211,14 +222,19 @@ fn lan_tab(ui: &mut Ui, state: &mut State) {
 }
 
 fn android_tab(ui: &mut Ui, state: &mut State) {
-    section_header(ui, "ANDROID USB CHANNEL");
+    section_header(ui, "ANDROID USB CHANNEL · SIMULATION ONLY");
     card(ui, |ui| {
         let server_ready =
             state.server_on && !state.is_switching() && state.switch_progress.is_none();
         let mut on = state.usb_android_enabled;
         let trailing = if on { "ON" } else { "OFF" };
         ui.add_enabled_ui(server_ready, |ui| {
-            if toggle_row(ui, "Enable Android USB tethering channel", &mut on, trailing) {
+            if toggle_row(
+                ui,
+                "Simulate Android USB channel (no USB transport)",
+                &mut on,
+                trailing,
+            ) {
                 state.request_interface_toggle(SwitchKind::AndroidUsb);
             }
         });
@@ -238,7 +254,10 @@ fn android_tab(ui: &mut Ui, state: &mut State) {
             );
         } else if !state.server_on {
             ui.add_space(4.0);
-            hint_text(ui, "Switch sharing ON in Dashboard & Control to change USB settings.");
+            hint_text(
+                ui,
+                "Switch sharing ON in Dashboard & Control to change USB settings.",
+            );
         }
         ui.add_space(6.0);
         let device_count = if state.effective_usb_android_enabled() {
@@ -257,7 +276,7 @@ fn android_tab(ui: &mut Ui, state: &mut State) {
                     .color(TEXT_SECONDARY),
             );
             if state.effective_usb_android_enabled() {
-                status_pill(ui, &format!("Ready ({})", device_count), ACCENT_BRIGHT);
+                status_pill(ui, &format!("Simulation ({})", device_count), WARN);
             } else {
                 status_pill(ui, "Disabled", TEXT_MUTED);
             }
@@ -266,28 +285,28 @@ fn android_tab(ui: &mut Ui, state: &mut State) {
             ui.add_space(6.0);
             error_text(
                 ui,
-                "Android USB channel is switched OFF. Local simulation will ignore USB devices.",
+                "Android USB forwarding is not implemented. Viewers currently connect over the LAN.",
             );
         }
         ui.add_space(8.0);
         soft_card(ui, |ui| {
             ui.label(
-                RichText::new("Android Setup Checklist")
+                RichText::new("Android USB Status")
                     .size(12.5)
                     .strong()
                     .color(ACCENT_BRIGHT),
             );
             hint_text(
                 ui,
-                "1. Connect the Android device over a USB data cable or shared Wi-Fi network.",
+                "This panel only changes a simulated setting; it does not detect or forward USB devices.",
             );
             hint_text(
                 ui,
-                "2. Install DisplayViewer-1.0.0.apk and allow local network access.",
+                "For a working connection today, use HKM Display Viewer over Wi-Fi or Ethernet.",
             );
             hint_text(
                 ui,
-                "3. For USB cable forwarding, enable USB debugging and approve the host prompt.",
+                "USB tethering and ADB forwarding are planned, but are not available in this build.",
             );
         });
     });
@@ -316,14 +335,19 @@ fn android_tab(ui: &mut Ui, state: &mut State) {
 }
 
 fn ios_tab(ui: &mut Ui, state: &mut State) {
-    section_header(ui, "IOS USB CHANNEL");
+    section_header(ui, "IOS USB CHANNEL · NOT IMPLEMENTED");
     card(ui, |ui| {
         let server_ready =
             state.server_on && !state.is_switching() && state.switch_progress.is_none();
         let mut on = state.usb_ios_enabled;
         let trailing = if on { "ON" } else { "OFF" };
         ui.add_enabled_ui(server_ready, |ui| {
-            if toggle_row(ui, "Enable iOS USB cable channel", &mut on, trailing) {
+            if toggle_row(
+                ui,
+                "Simulate iOS USB channel (no USB transport)",
+                &mut on,
+                trailing,
+            ) {
                 state.request_interface_toggle(SwitchKind::IosUsb);
             }
         });
@@ -343,7 +367,10 @@ fn ios_tab(ui: &mut Ui, state: &mut State) {
             );
         } else if !state.server_on {
             ui.add_space(4.0);
-            hint_text(ui, "Switch sharing ON in Dashboard & Control to change USB settings.");
+            hint_text(
+                ui,
+                "Switch sharing ON in Dashboard & Control to change USB settings.",
+            );
         }
         ui.add_space(6.0);
         let device_count = if state.effective_usb_ios_enabled() {
@@ -362,7 +389,7 @@ fn ios_tab(ui: &mut Ui, state: &mut State) {
                     .color(TEXT_SECONDARY),
             );
             if state.effective_usb_ios_enabled() {
-                status_pill(ui, &format!("Ready ({})", device_count), ACCENT_BRIGHT);
+                status_pill(ui, &format!("Simulation ({})", device_count), WARN);
             } else {
                 status_pill(ui, "Disabled", TEXT_MUTED);
             }
@@ -371,26 +398,22 @@ fn ios_tab(ui: &mut Ui, state: &mut State) {
             ui.add_space(6.0);
             error_text(
                 ui,
-                "iOS USB channel is switched OFF.",
+                "iOS USB device transport is not implemented. The panel does not attach or stream devices.",
             );
         }
         ui.add_space(8.0);
         soft_card(ui, |ui| {
             ui.label(
-                RichText::new("iOS USB Requirements")
+                RichText::new("Current iOS Support")
                     .size(12.5)
                     .strong()
                     .color(ACCENT_BRIGHT),
             );
-            hint_text(ui, "1. Ensure Apple Mobile Device Support is installed on Windows.");
-            hint_text(ui, "2. Connect the iPhone or iPad with a data-capable USB cable.");
-            hint_text(ui, "3. Confirm the Trust This Computer prompt on the device.");
-            ui.add_space(4.0);
-            if action_button(ui, "Check Apple Mobile Device Support").clicked() {
-                state.notice = Some(Notice::ok(
-                    "Apple USB support check completed (simulated in local console build).",
-                ));
-            }
+            hint_text(ui, "iOS viewer streaming is not available in this release.");
+            hint_text(
+                ui,
+                "The existing channel control is a UI simulation, not an Apple device check.",
+            );
         });
     });
 

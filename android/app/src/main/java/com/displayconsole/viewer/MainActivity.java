@@ -15,6 +15,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.View;
@@ -42,7 +44,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Display Viewer for Android: discovers HKM DISPLAY CONSOLE hosts on the local
  * network or connects to a typed address, authenticates with the optional
- * 8-character access code, and renders streamed desktop frames.
+ * 16-character access code, and renders streamed desktop frames.
  */
 public class MainActivity extends Activity implements ViewerClient.Listener {
 
@@ -100,16 +102,27 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private ObjectAnimator pulseAnimator;
     private boolean isTvDevice;
 
-    private final ExecutorService networkPool = Executors.newCachedThreadPool();
+    private final ExecutorService networkPool = Executors.newFixedThreadPool(2);
     private final ExecutorService decodePool = Executors.newSingleThreadExecutor();
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private static final long STREAM_OVERLAY_HIDE_DELAY_MS = 4500L;
+    private final Runnable hideStreamOverlay = new Runnable() {
+        @Override public void run() {
+            if (streaming && streamOverlay != null && streamOverlay.getVisibility() == View.VISIBLE) {
+                hideOverlayAnimated();
+            }
+        }
+    };
 
     private final List<ViewerClient.ConsoleInfo> consoles = new ArrayList<>();
     private ViewerClient.ConsoleInfo selected;
     private ViewerClient client;
     private UdpAudioPlayer audioPlayer;
-    private boolean audioEnabled = true;
+    private boolean audioEnabled = false;
     private boolean audioActiveOnHost;
     private boolean binaryModeActive;
+    private boolean sessionEncrypted;
+    private String sessionSas = "";
     private String latencyProfile = "ultra_low";
     private ViewerClient.UpdateInfo pendingUpdate;
     private boolean updateChecking;
@@ -229,6 +242,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(hideStreamOverlay);
         stopPulse();
         if (audioPlayer != null) {
             audioPlayer.stop();
@@ -247,6 +261,14 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             return;
         }
         super.onBackPressed();
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (streaming && streamOverlay != null && streamOverlay.getVisibility() == View.VISIBLE) {
+            scheduleOverlayAutoHide();
+        }
     }
 
     @Override
@@ -283,19 +305,33 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
 
     private void toggleOverlayAnimated() {
         if (streamOverlay.getVisibility() == View.VISIBLE) {
-            streamOverlay.animate().alpha(0f).setDuration(180).withEndAction(new Runnable() {
-                @Override public void run() {
-                    streamOverlay.setVisibility(View.GONE);
-                    streamOverlay.setAlpha(1f);
-                    if (isTvDevice) streamImage.requestFocus();
-                }
-            }).start();
+            hideOverlayAnimated();
         } else {
+            uiHandler.removeCallbacks(hideStreamOverlay);
+            streamOverlay.animate().cancel();
             streamOverlay.setAlpha(0f);
             streamOverlay.setVisibility(View.VISIBLE);
             streamOverlay.animate().alpha(1f).setDuration(180).start();
             streamDisconnectButton.requestFocus();
+            scheduleOverlayAutoHide();
         }
+    }
+
+    private void hideOverlayAnimated() {
+        uiHandler.removeCallbacks(hideStreamOverlay);
+        streamOverlay.animate().cancel();
+        streamOverlay.animate().alpha(0f).setDuration(180).withEndAction(new Runnable() {
+            @Override public void run() {
+                streamOverlay.setVisibility(View.GONE);
+                streamOverlay.setAlpha(1f);
+                if (isTvDevice && streaming) streamImage.requestFocus();
+            }
+        }).start();
+    }
+
+    private void scheduleOverlayAutoHide() {
+        uiHandler.removeCallbacks(hideStreamOverlay);
+        uiHandler.postDelayed(hideStreamOverlay, STREAM_OVERLAY_HIDE_DELAY_MS);
     }
 
     private void startPulse() {
@@ -644,7 +680,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         networkPool.execute(new Runnable() {
             @Override public void run() {
                 try {
-                    ViewerClient.downloadApk(info.apkUrl, dest, new ViewerClient.DownloadProgress() {
+                    ViewerClient.downloadApk(info.apkUrl, dest, info.apkSha256, new ViewerClient.DownloadProgress() {
                         @Override public void onProgress(final long downloaded, final long total) {
                             runOnUiThread(new Runnable() {
                                 @Override public void run() {
@@ -741,6 +777,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             client = null;
         }
         streaming = false;
+        uiHandler.removeCallbacks(hideStreamOverlay);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setFullscreenImmersive(false);
         synchronized (frameLock) {
@@ -772,6 +809,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         streamStatus.setText("Connected \u00B7 waiting for frames");
         streamStats.setText("0 frames \u00B7 0.0 MB \u00B7 0 ms");
         streamDisconnectButton.requestFocus();
+        scheduleOverlayAutoHide();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
@@ -797,12 +835,18 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
 
     @Override
     public void onSession(final int fps, final boolean binaryMode, final boolean audioOn,
-                          int audioRate, int audioChannels, final String profile) {
+                          int audioRate, int audioChannels, final String profile,
+                          final boolean encrypted, final String sas, final HkmCrypto.AudioCipher audioCipher) {
+        if (audioPlayer != null && audioCipher != null) {
+            audioPlayer.setCipher(audioCipher);
+        }
         runOnUiThread(new Runnable() {
             @Override public void run() {
-                sessionFps = fps > 0 ? fps : 60;
+                sessionFps = fps > 0 ? fps : 30;
                 binaryModeActive = binaryMode;
                 audioActiveOnHost = audioOn;
+                sessionEncrypted = encrypted;
+                if (sas != null && !sas.isEmpty()) sessionSas = sas;
                 if (profile != null && !profile.isEmpty()) latencyProfile = profile;
                 streamProfileButton.setText(profileLabel(latencyProfile));
                 streamAudioButton.setText(audioEnabled ? (audioActiveOnHost ? "Audio: ON" : "Audio: Wait") : "Audio: Mute");
@@ -872,7 +916,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             long frames = framesReceived.get();
             long bytes = bytesReceived.get();
             double mb = bytes / 1048576.0;
-            String modeTag = binaryModeActive ? "BIN" : "JSON";
+            String modeTag = sessionEncrypted ? ("E2EE " + sessionSas) : (binaryModeActive ? "BIN" : "JSON");
             String status = "Streaming \u00B7 " + modeTag + " \u00B7 up to " + sessionFps + " fps";
             streamStatus.setText(status);
             streamStats.setText(String.format(Locale.US, "%d frames \u00B7 %.1f MB \u00B7 %.0f ms", frames, mb, rttMs));

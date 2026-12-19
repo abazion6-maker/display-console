@@ -24,8 +24,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             if accent_button(ui, "Run Health Check").clicked() {
                 state.run_troubleshoot();
             }
-            if state.troubleshoot_results.is_some()
-                && action_button(ui, "Clear Results").clicked()
+            if state.troubleshoot_results.is_some() && action_button(ui, "Clear Results").clicked()
             {
                 state.troubleshoot_results = None;
             }
@@ -74,11 +73,11 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
                         });
                     });
                     ui.add_space(3.0);
-                    ui.label(
-                        RichText::new(&r.detail)
-                            .size(12.0)
-                            .color(if r.passed { TEXT_SECONDARY } else { WARN }),
-                    );
+                    ui.label(RichText::new(&r.detail).size(12.0).color(if r.passed {
+                        TEXT_SECONDARY
+                    } else {
+                        WARN
+                    }));
                 });
                 ui.add_space(6.0);
             }

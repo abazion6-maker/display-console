@@ -4,8 +4,9 @@
 //! Captured audio is packed into 5 ms (240-frame, 960 B PCM) UDP datagrams
 //! prefixed with the 12-byte `HKMA` header from [`crate::protocol`].
 
+use crate::crypto::{AudioCipher, ReplayWindow};
 use crate::protocol::{
-    AUDIO_CHANNELS, AUDIO_PACKET_FRAMES, AUDIO_SAMPLE_RATE, encode_audio_packet,
+    encode_audio_packet, AUDIO_CHANNELS, AUDIO_PACKET_FRAMES, AUDIO_SAMPLE_RATE,
 };
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -14,12 +15,20 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+#[derive(Clone)]
+struct AudioTarget {
+    addr: SocketAddr,
+    cipher: Option<Arc<AudioCipher>>,
+}
+
 /// Shared registry of viewers subscribing to live UDP audio from the console.
 pub struct AudioHub {
-    targets: Arc<Mutex<HashMap<String, SocketAddr>>>,
+    targets: Arc<Mutex<HashMap<String, AudioTarget>>>,
     enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     capturing: Arc<AtomicBool>,
+    #[cfg(windows)]
+    worker_started: std::sync::atomic::AtomicBool,
 }
 
 impl AudioHub {
@@ -29,22 +38,45 @@ impl AudioHub {
             enabled: Arc::new(AtomicBool::new(initial_enabled)),
             stop: Arc::new(AtomicBool::new(false)),
             capturing: Arc::new(AtomicBool::new(false)),
+            #[cfg(windows)]
+            worker_started: std::sync::atomic::AtomicBool::new(false),
         };
-        #[cfg(windows)]
-        {
-            let targets = hub.targets.clone();
-            let enabled = hub.enabled.clone();
-            let stop = hub.stop.clone();
-            let capturing = hub.capturing.clone();
-            let _ = thread::Builder::new()
-                .name("hkm-audio-loopback".into())
-                .spawn(move || win_capture::capture_loop(targets, enabled, stop, capturing));
+        if initial_enabled {
+            hub.start_worker();
         }
         hub
     }
 
+    fn start_worker(&self) {
+        #[cfg(windows)]
+        {
+            if self.stop.load(Ordering::Relaxed)
+                || self
+                    .worker_started
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                    .is_err()
+            {
+                return;
+            }
+            let targets = self.targets.clone();
+            let enabled = self.enabled.clone();
+            let stop = self.stop.clone();
+            let capturing = self.capturing.clone();
+            if thread::Builder::new()
+                .name("hkm-audio-loopback".into())
+                .spawn(move || win_capture::capture_loop(targets, enabled, stop, capturing))
+                .is_err()
+            {
+                self.worker_started.store(false, Ordering::Release);
+            }
+        }
+    }
+
     pub fn set_enabled(&self, on: bool) {
-        self.enabled.store(on, Ordering::Relaxed);
+        let was_enabled = self.enabled.swap(on, Ordering::AcqRel);
+        if on && !was_enabled {
+            self.start_worker();
+        }
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -55,9 +87,14 @@ impl AudioHub {
         self.capturing.load(Ordering::Relaxed)
     }
 
-    pub fn register_target(&self, client_id: &str, addr: SocketAddr) {
+    pub fn register_target(
+        &self,
+        client_id: &str,
+        addr: SocketAddr,
+        cipher: Option<Arc<AudioCipher>>,
+    ) {
         let mut map = self.targets.lock().unwrap();
-        map.insert(client_id.to_string(), addr);
+        map.insert(client_id.to_string(), AudioTarget { addr, cipher });
     }
 
     pub fn remove_target(&self, client_id: &str) {
@@ -77,10 +114,11 @@ impl Drop for AudioHub {
     }
 }
 
-/// Low-latency UDP audio receiver + PCM playback engine for desktop `Display Viewer`.
+/// Low-latency UDP audio receiver + PCM playback engine for desktop `HKM Display Viewer`.
 pub struct UdpAudioReceiver {
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    cipher: Arc<Mutex<Option<Arc<AudioCipher>>>>,
     local_port: u16,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -88,35 +126,68 @@ pub struct UdpAudioReceiver {
 impl UdpAudioReceiver {
     pub fn start(initial_muted: bool) -> Result<Self, String> {
         let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("bind audio udp: {e}"))?;
-        let local_port = sock.local_addr().map_err(|e| format!("audio local_addr: {e}"))?.port();
-        sock.set_read_timeout(Some(Duration::from_millis(80))).ok();
+        let local_port = sock
+            .local_addr()
+            .map_err(|e| format!("audio local_addr: {e}"))?
+            .port();
+        sock.set_read_timeout(Some(Duration::from_millis(500))).ok();
         let stop = Arc::new(AtomicBool::new(false));
         let muted = Arc::new(AtomicBool::new(initial_muted));
+        let cipher: Arc<Mutex<Option<Arc<AudioCipher>>>> = Arc::new(Mutex::new(None));
         let stop_bg = stop.clone();
         let muted_bg = muted.clone();
+        let cipher_bg = cipher.clone();
         let handle = thread::Builder::new()
             .name("viewer-audio-rx".into())
             .spawn(move || {
                 #[cfg(windows)]
-                let mut player = win_playback::WaveOutPlayer::open(
-                    AUDIO_SAMPLE_RATE,
-                    AUDIO_CHANNELS,
-                )
-                .ok();
+                let mut player = None;
+                #[cfg(windows)]
+                let mut playback_attempted = false;
+                let mut replay = ReplayWindow::default();
                 let mut buf = [0u8; 2048];
                 while !stop_bg.load(Ordering::Relaxed) {
+                    #[cfg(windows)]
+                    if muted_bg.load(Ordering::Relaxed) {
+                        player = None;
+                        playback_attempted = false;
+                    }
                     match sock.recv_from(&mut buf) {
                         Ok((n, _)) => {
                             if muted_bg.load(Ordering::Relaxed) {
                                 continue;
                             }
-                            if let Some((_seq, rate, ch, pcm)) =
-                                crate::protocol::decode_audio_packet(&buf[..n])
-                            {
-                                if rate == AUDIO_SAMPLE_RATE && ch == AUDIO_CHANNELS && !pcm.is_empty() {
+                            let maybe_cipher = cipher_bg.lock().unwrap().clone();
+                            let decoded = if let Some(c) = maybe_cipher {
+                                c.open_packet(&buf[..n]).and_then(|(seq, rate, ch, pcm)| {
+                                    if replay.check_and_mark(seq) {
+                                        Some((rate, ch, pcm))
+                                    } else {
+                                        None
+                                    }
+                                })
+                            } else {
+                                // Refuse unencrypted audio unless explicitly unencrypted.
+                                None
+                            };
+                            if let Some((rate, ch, pcm)) = decoded {
+                                if rate == AUDIO_SAMPLE_RATE
+                                    && ch == AUDIO_CHANNELS
+                                    && !pcm.is_empty()
+                                {
                                     #[cfg(windows)]
-                                    if let Some(p) = player.as_mut() {
-                                        p.push(pcm);
+                                    {
+                                        if player.is_none() && !playback_attempted {
+                                            playback_attempted = true;
+                                            player = win_playback::WaveOutPlayer::open(
+                                                AUDIO_SAMPLE_RATE,
+                                                AUDIO_CHANNELS,
+                                            )
+                                            .ok();
+                                        }
+                                        if let Some(p) = player.as_mut() {
+                                            p.push(&pcm);
+                                        }
                                     }
                                 }
                             }
@@ -132,9 +203,14 @@ impl UdpAudioReceiver {
         Ok(Self {
             stop,
             muted,
+            cipher,
             local_port,
             thread: Some(handle),
         })
+    }
+
+    pub fn set_cipher(&self, cipher: Arc<AudioCipher>) {
+        *self.cipher.lock().unwrap() = Some(cipher);
     }
 
     pub fn local_port(&self) -> u16 {
@@ -316,12 +392,8 @@ mod win_capture {
         add_ref: usize,
         release: unsafe extern "system" fn(*mut c_void) -> u32,
         enum_audio_endpoints: usize,
-        get_default_audio_endpoint: unsafe extern "system" fn(
-            *mut c_void,
-            u32,
-            u32,
-            *mut *mut c_void,
-        ) -> HResult,
+        get_default_audio_endpoint:
+            unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> HResult,
     }
 
     #[repr(C)]
@@ -362,11 +434,8 @@ mod win_capture {
         stop: unsafe extern "system" fn(*mut c_void) -> HResult,
         reset: usize,
         set_event_handle: usize,
-        get_service: unsafe extern "system" fn(
-            *mut c_void,
-            *const Guid,
-            *mut *mut c_void,
-        ) -> HResult,
+        get_service:
+            unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> HResult,
     }
 
     #[repr(C)]
@@ -413,7 +482,7 @@ mod win_capture {
     }
 
     pub fn capture_loop(
-        targets: Arc<Mutex<HashMap<String, SocketAddr>>>,
+        targets: Arc<Mutex<HashMap<String, AudioTarget>>>,
         enabled: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
         capturing: Arc<AtomicBool>,
@@ -425,14 +494,23 @@ mod win_capture {
             let mut seq = 0u32;
 
             while !stop.load(Ordering::Relaxed) {
-                let has_targets = enabled.load(Ordering::Relaxed)
-                    && !targets.lock().unwrap().is_empty();
+                let has_targets =
+                    enabled.load(Ordering::Relaxed) && !targets.lock().unwrap().is_empty();
                 if !has_targets || sock.is_none() {
                     capturing.store(false, Ordering::Relaxed);
-                    thread::sleep(Duration::from_millis(80));
+                    thread::sleep(Duration::from_secs(1));
                     continue;
                 }
-                if run_session(&targets, &enabled, &stop, &capturing, sock.as_ref().unwrap(), &mut seq).is_err() {
+                if run_session(
+                    &targets,
+                    &enabled,
+                    &stop,
+                    &capturing,
+                    sock.as_ref().unwrap(),
+                    &mut seq,
+                )
+                .is_err()
+                {
                     capturing.store(false, Ordering::Relaxed);
                     thread::sleep(Duration::from_millis(400));
                 }
@@ -446,7 +524,7 @@ mod win_capture {
     }
 
     unsafe fn run_session(
-        targets: &Arc<Mutex<HashMap<String, SocketAddr>>>,
+        targets: &Arc<Mutex<HashMap<String, AudioTarget>>>,
         enabled: &Arc<AtomicBool>,
         stop: &Arc<AtomicBool>,
         capturing: &Arc<AtomicBool>,
@@ -476,7 +554,13 @@ mod win_capture {
 
         let mut client: *mut c_void = ptr::null_mut();
         let dv: &ImmDeviceVtbl = vtbl(device);
-        let hr = (dv.activate)(device, &IID_IAUDIO_CLIENT, CLSCTX_ALL, ptr::null_mut(), &mut client);
+        let hr = (dv.activate)(
+            device,
+            &IID_IAUDIO_CLIENT,
+            CLSCTX_ALL,
+            ptr::null_mut(),
+            &mut client,
+        );
         release_com(device);
         if hr < 0 || client.is_null() {
             return Err(());
@@ -595,7 +679,10 @@ mod win_capture {
                 {
                     break;
                 }
-                if (flags & AUDCLNT_BUFFERFLAGS_SILENT) == 0 && !data_ptr.is_null() && num_frames > 0 {
+                if (flags & AUDCLNT_BUFFERFLAGS_SILENT) == 0
+                    && !data_ptr.is_null()
+                    && num_frames > 0
+                {
                     let frame_bytes = (src_ch as usize) * ((src_bits / 8) as usize);
                     let raw_len = (num_frames as usize) * frame_bytes;
                     let raw = std::slice::from_raw_parts(data_ptr, raw_len);
@@ -620,20 +707,32 @@ mod win_capture {
                 let _ = (capv.release_buffer)(capture_ptr, num_frames);
 
                 if pcm_accum.len() >= chunk_bytes {
-                    let dests: Vec<SocketAddr> =
-                        targets.lock().unwrap().values().copied().collect();
+                    let dests: Vec<AudioTarget> =
+                        targets.lock().unwrap().values().cloned().collect();
                     let mut consumed = 0usize;
                     while pcm_accum.len() - consumed >= chunk_bytes {
-                        let pkt = encode_audio_packet(
-                            *seq,
-                            AUDIO_SAMPLE_RATE,
-                            AUDIO_CHANNELS,
-                            &pcm_accum[consumed..consumed + chunk_bytes],
-                        );
-                        *seq = seq.wrapping_add(1);
+                        let pcm = &pcm_accum[consumed..consumed + chunk_bytes];
+                        let mut plain_pkt: Option<Vec<u8>> = None;
                         for d in &dests {
-                            let _ = sock.send_to(&pkt, *d);
+                            if let Some(c) = &d.cipher {
+                                if let Ok(enc) =
+                                    c.seal_packet(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS, pcm)
+                                {
+                                    let _ = sock.send_to(&enc, d.addr);
+                                }
+                            } else {
+                                let pkt = plain_pkt.get_or_insert_with(|| {
+                                    encode_audio_packet(
+                                        *seq,
+                                        AUDIO_SAMPLE_RATE,
+                                        AUDIO_CHANNELS,
+                                        pcm,
+                                    )
+                                });
+                                let _ = sock.send_to(pkt, d.addr);
+                            }
                         }
+                        *seq = seq.wrapping_add(1);
                         consumed += chunk_bytes;
                     }
                     if consumed > 0 {
@@ -727,9 +826,7 @@ mod win_playback {
                 cb_size: 0,
             };
             let mut handle: *mut c_void = ptr::null_mut();
-            let rc = unsafe {
-                waveOutOpen(&mut handle, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL)
-            };
+            let rc = unsafe { waveOutOpen(&mut handle, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL) };
             if rc != 0 || handle.is_null() {
                 return Err(rc);
             }

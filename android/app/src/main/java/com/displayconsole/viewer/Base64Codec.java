@@ -8,6 +8,23 @@ public final class Base64Codec {
     private Base64Codec() {}
 
     private static final int[] TABLE = new int[256];
+    private static final char[] ENC = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+
+    public static String encode(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        StringBuilder sb = new StringBuilder(((data.length + 2) / 3) * 4);
+        for (int i = 0; i < data.length; i += 3) {
+            int b0 = data[i] & 0xFF;
+            int b1 = (i + 1 < data.length) ? (data[i + 1] & 0xFF) : 0;
+            int b2 = (i + 2 < data.length) ? (data[i + 2] & 0xFF) : 0;
+            int n = (b0 << 16) | (b1 << 8) | b2;
+            sb.append(ENC[(n >> 18) & 63]);
+            sb.append(ENC[(n >> 12) & 63]);
+            sb.append((i + 1 < data.length) ? ENC[(n >> 6) & 63] : '=');
+            sb.append((i + 2 < data.length) ? ENC[n & 63] : '=');
+        }
+        return sb.toString();
+    }
 
     static {
         for (int i = 0; i < 256; i++) TABLE[i] = -1;

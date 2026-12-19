@@ -3,12 +3,14 @@
 //! announcements, shared screen capture streaming and update checking.
 
 use crate::audio::AudioHub;
+use crate::crypto::{channel_bound_proof, AudioCipher, EphemeralKeyPair, StreamCipher};
 use crate::protocol::{
-    AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, BinaryPacket, LatencyProfile, Message, MonitorInfo,
+    encode_binary_video_payload, BinaryPacket, LatencyProfile, Message, MonitorInfo,
+    AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, FRAME_TAG_JSON, FRAME_TAG_VIDEO,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc;
@@ -16,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "1.1.0";
+pub const APP_VERSION: &str = "1.1.1";
 
 /// Timestamp helper (YYYY-MM-DD HH:MM:SS local time).
 pub fn now_stamp() -> String {
@@ -126,7 +128,13 @@ fn get_adapters_impl() -> Result<Vec<(String, String, String, u32, String)>, Str
         }
     } else {
         for (guid, desc, _) in seen {
-            out.push((desc, guid, "127.0.0.1".to_string(), 0, "Ethernet".to_string()));
+            out.push((
+                desc,
+                guid,
+                "127.0.0.1".to_string(),
+                0,
+                "Ethernet".to_string(),
+            ));
         }
     }
     Ok(out)
@@ -137,7 +145,8 @@ fn infer_adapter_kind(desc: &str, alias: &str) -> String {
     let lower = format!("{desc} {alias}").to_lowercase();
     if lower.contains("wireless") || lower.contains("wi-fi") || lower.contains("wlan") {
         "IEEE 802.11".to_string()
-    } else if lower.contains("virtual") || lower.contains("hyper-v") || lower.contains("vethernet") {
+    } else if lower.contains("virtual") || lower.contains("hyper-v") || lower.contains("vethernet")
+    {
         "Virtual".to_string()
     } else {
         "Ethernet".to_string()
@@ -242,28 +251,45 @@ pub fn proof(salt: &str, password: &str) -> String {
 
 pub const DEFAULT_UPDATE_URL: &str =
     "https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt";
-pub const RELEASES_PAGE_URL: &str =
-    "https://github.com/abazion6-maker/display-console/releases";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/abazion6-maker/display-console/releases";
 pub const RELEASES_API_URL: &str =
     "https://api.github.com/repos/abazion6-maker/display-console/releases/tags";
+
+fn is_secure_update_metadata_url(url: &str) -> bool {
+    url.starts_with("https://")
+        || url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://[::1]:")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateInfo {
     pub version: String,
     pub release_url: String,
     pub console_asset_url: Option<String>,
+    pub console_asset_sha256: Option<String>,
     pub viewer_asset_url: Option<String>,
+    pub viewer_asset_sha256: Option<String>,
     pub apk_asset_url: Option<String>,
+    pub apk_asset_sha256: Option<String>,
 }
 
 /// Checks `version_url` for a newer release and resolves direct binary asset URLs
 /// for auto-download and auto-install.
 pub fn update_check(version_url: &str, local_version: &str) -> Result<Option<UpdateInfo>, String> {
+    if !is_secure_update_metadata_url(version_url) {
+        return Err("update metadata requires HTTPS (or a loopback-only test URL)".to_string());
+    }
     let resp = ureq::get(version_url)
-        .set("User-Agent", &format!("HKM-Display-Console/{local_version}"))
+        .set(
+            "User-Agent",
+            &format!("HKM-Display-Console/{local_version}"),
+        )
         .timeout(Duration::from_secs(8))
         .call()
         .map_err(|e| format!("update check: {e}"))?;
+    if !is_secure_update_metadata_url(resp.get_url()) {
+        return Err("update metadata redirects to an insecure URL".to_string());
+    }
     let text = resp.into_string().map_err(|e| e.to_string())?;
     let Some(mut info) = parse_update_payload(&text, local_version) else {
         return Ok(None);
@@ -273,21 +299,29 @@ pub fn update_check(version_url: &str, local_version: &str) -> Result<Option<Upd
         let api_url = format!("{RELEASES_API_URL}/v{}", info.version);
         if let Ok(r) = ureq::get(&api_url)
             .set("Accept", "application/vnd.github+json")
-            .set("User-Agent", &format!("HKM-Display-Console/{local_version}"))
+            .set(
+                "User-Agent",
+                &format!("HKM-Display-Console/{local_version}"),
+            )
             .timeout(Duration::from_secs(6))
             .call()
         {
-            if let Ok(body) = r.into_string() {
-                if let Some(api_info) = parse_update_payload(&body, local_version) {
-                    info.release_url = api_info.release_url;
-                    if api_info.console_asset_url.is_some() {
-                        info.console_asset_url = api_info.console_asset_url;
-                    }
-                    if api_info.viewer_asset_url.is_some() {
-                        info.viewer_asset_url = api_info.viewer_asset_url;
-                    }
-                    if api_info.apk_asset_url.is_some() {
-                        info.apk_asset_url = api_info.apk_asset_url;
+            if r.get_url().starts_with("https://") {
+                if let Ok(body) = r.into_string() {
+                    if let Some(api_info) = parse_update_payload(&body, local_version) {
+                        info.release_url = api_info.release_url;
+                        if api_info.console_asset_url.is_some() {
+                            info.console_asset_url = api_info.console_asset_url;
+                            info.console_asset_sha256 = api_info.console_asset_sha256;
+                        }
+                        if api_info.viewer_asset_url.is_some() {
+                            info.viewer_asset_url = api_info.viewer_asset_url;
+                            info.viewer_asset_sha256 = api_info.viewer_asset_sha256;
+                        }
+                        if api_info.apk_asset_url.is_some() {
+                            info.apk_asset_url = api_info.apk_asset_url;
+                            info.apk_asset_sha256 = api_info.apk_asset_sha256;
+                        }
                     }
                 }
             }
@@ -299,7 +333,16 @@ pub fn update_check(version_url: &str, local_version: &str) -> Result<Option<Upd
 /// Parse a `version.txt` or GitHub Releases JSON payload against `local_version`.
 pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInfo> {
     let trimmed = text.trim();
-    let (public, explicit_url, mut console_url, mut viewer_url, mut apk_url) = if trimmed.starts_with('{') {
+    let (
+        public,
+        explicit_url,
+        mut console_url,
+        console_sha256,
+        mut viewer_url,
+        viewer_sha256,
+        mut apk_url,
+        apk_asset_sha256,
+    ) = if trimmed.starts_with('{') {
         let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
         let tag = v
             .get("tag_name")
@@ -312,8 +355,11 @@ pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInf
             .and_then(|x| x.as_str())
             .map(|s| s.to_string());
         let mut c_url = None;
+        let mut c_sha256 = None;
         let mut v_url = None;
+        let mut v_sha256 = None;
         let mut a_url = None;
+        let mut a_sha256 = None;
         if let Some(assets) = v.get("assets").and_then(|a| a.as_array()) {
             for asset in assets {
                 let name = asset
@@ -325,18 +371,43 @@ pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInf
                     .get("browser_download_url")
                     .and_then(|x| x.as_str())
                     .map(|s| s.to_string());
+                let digest = asset
+                    .get("digest")
+                    .and_then(|x| x.as_str())
+                    .and_then(parse_sha256_digest);
                 if name == "display-console.exe" && dl.is_some() {
                     c_url = dl;
+                    c_sha256 = digest;
                 } else if name == "display-viewer.exe" && dl.is_some() {
                     v_url = dl;
+                    v_sha256 = digest;
                 } else if name.ends_with(".apk") && dl.is_some() {
                     a_url = dl;
+                    a_sha256 = digest;
                 }
             }
         }
-        (extract_version(tag), url, c_url, v_url, a_url)
+        (
+            extract_version(tag),
+            url,
+            c_url,
+            c_sha256,
+            v_url,
+            v_sha256,
+            a_url,
+            a_sha256,
+        )
     } else {
-        (extract_version(trimmed), None, None, None, None)
+        (
+            extract_version(trimmed),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
     };
     if public.is_empty() {
         return None;
@@ -345,8 +416,7 @@ pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInf
     if !compare_versions(&public, local) {
         return None;
     }
-    let release_url =
-        explicit_url.unwrap_or_else(|| format!("{RELEASES_PAGE_URL}/tag/v{public}"));
+    let release_url = explicit_url.unwrap_or_else(|| format!("{RELEASES_PAGE_URL}/tag/v{public}"));
     if console_url.is_none() {
         console_url = Some(format!(
             "{RELEASES_PAGE_URL}/download/v{public}/display-console.exe"
@@ -366,9 +436,20 @@ pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInf
         version: public,
         release_url,
         console_asset_url: console_url,
+        console_asset_sha256: console_sha256,
         viewer_asset_url: viewer_url,
+        viewer_asset_sha256: viewer_sha256,
         apk_asset_url: apk_url,
+        apk_asset_sha256,
     })
+}
+
+fn parse_sha256_digest(value: &str) -> Option<String> {
+    let hex = value.trim().strip_prefix("sha256:")?;
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(hex.to_ascii_lowercase())
 }
 
 /// Stream an update binary to `dest`, reporting `(downloaded_bytes, total_bytes)`.
@@ -377,6 +458,35 @@ pub fn download_file_with_progress(
     url: &str,
     dest: &std::path::Path,
     require_pe_magic: bool,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    download_file_inner(url, dest, require_pe_magic, None, on_progress)
+}
+
+/// Download and verify a release asset against GitHub's published SHA-256 digest.
+/// Auto-update callers must use this entry point; unhashed custom endpoints are rejected.
+pub fn download_file_with_sha256(
+    url: &str,
+    dest: &std::path::Path,
+    require_pe_magic: bool,
+    expected_sha256: &str,
+    on_progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    if !url.starts_with("https://") {
+        return Err("updates require an HTTPS download URL".to_string());
+    }
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("release does not provide a valid SHA-256 asset digest".to_string());
+    }
+    download_file_inner(url, dest, require_pe_magic, Some(expected), on_progress)
+}
+
+fn download_file_inner(
+    url: &str,
+    dest: &std::path::Path,
+    require_pe_magic: bool,
+    expected_sha256: Option<String>,
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
     use std::io::Read;
@@ -388,18 +498,32 @@ pub fn download_file_with_progress(
         .timeout(Duration::from_secs(120))
         .call()
         .map_err(|e| format!("download failed: {e}"))?;
+    if expected_sha256.is_some() && !resp.get_url().starts_with("https://") {
+        return Err("update download redirects to a non-HTTPS URL".to_string());
+    }
     let total = resp
         .header("Content-Length")
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(0);
     let mut reader = resp.into_reader();
-    let mut file = std::fs::File::create(dest).map_err(|e| format!("create file: {e}"))?;
+    let partial = dest.with_file_name(format!(
+        "{}.{}.part",
+        dest.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("update"),
+        uuid::Uuid::new_v4()
+    ));
+    let mut partial_guard = PartialDownload(Some(partial.clone()));
+    let mut file = std::fs::File::create(&partial).map_err(|e| format!("create file: {e}"))?;
     let mut buf = vec![0u8; 65536];
     let mut downloaded = 0u64;
     let mut header = [0u8; 2];
     let mut header_len = 0usize;
+    let mut hasher = Sha256::new();
     loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("read stream: {e}"))?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("read stream: {e}"))?;
         if n == 0 {
             break;
         }
@@ -410,20 +534,44 @@ pub fn download_file_with_progress(
         }
         file.write_all(&buf[..n])
             .map_err(|e| format!("write file: {e}"))?;
+        hasher.update(&buf[..n]);
         downloaded += n as u64;
         on_progress(downloaded, total);
     }
     file.flush().map_err(|e| format!("flush file: {e}"))?;
     drop(file);
     if downloaded == 0 {
-        let _ = std::fs::remove_file(dest);
         return Err("downloaded file was empty".to_string());
     }
     if require_pe_magic && (header_len < 2 || &header != b"MZ") {
-        let _ = std::fs::remove_file(dest);
         return Err("downloaded file is not a valid Windows executable".to_string());
     }
+    if let Some(expected) = expected_sha256 {
+        let actual = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        if actual != expected {
+            return Err("downloaded file SHA-256 does not match the release digest".to_string());
+        }
+    }
+    if dest.exists() {
+        std::fs::remove_file(dest).map_err(|e| format!("replace existing update: {e}"))?;
+    }
+    std::fs::rename(&partial, dest).map_err(|e| format!("finalize update download: {e}"))?;
+    partial_guard.0 = None;
     Ok(downloaded)
+}
+
+struct PartialDownload(Option<std::path::PathBuf>);
+
+impl Drop for PartialDownload {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 /// Generate a Windows batch helper that waits for `pid` to exit, backs up and
@@ -445,7 +593,10 @@ pub fn write_updater_script(
     script.push_str("setlocal\r\n");
     script.push_str(&format!("set \"PID={pid}\"\r\n"));
     script.push_str(&format!("set \"SRC={}\"\r\n", new_console_exe.display()));
-    script.push_str(&format!("set \"DST={}\"\r\n", current_console_exe.display()));
+    script.push_str(&format!(
+        "set \"DST={}\"\r\n",
+        current_console_exe.display()
+    ));
     script.push_str(&format!("set \"BAK={bak_console}\"\r\n"));
     script.push_str("for /L %%I in (1,1,30) do (\r\n");
     script.push_str("  tasklist /FI \"PID eq %PID%\" /NH 2>nul | findstr /C:\"%PID%\" >nul\r\n");
@@ -460,7 +611,9 @@ pub fn write_updater_script(
     script.push_str("  if exist \"%DST%\" goto viewer\r\n");
     script.push_str("  timeout /t 1 /nobreak >nul\r\n");
     script.push_str(")\r\n");
-    script.push_str("if exist \"%BAK%\" if not exist \"%DST%\" move /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n");
+    script.push_str(
+        "if exist \"%BAK%\" if not exist \"%DST%\" move /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n",
+    );
     script.push_str(":viewer\r\n");
     if let Some(v_src) = new_viewer_exe {
         script.push_str(&format!("set \"VSRC={}\"\r\n", v_src.display()));
@@ -568,7 +721,10 @@ pub fn virtual_display_status() -> VirtualDisplayStatus {
         use winreg::RegKey;
         let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
         if let Ok(k) = hklm.open_subkey("SOFTWARE\\HKMDisplayConsole\\VirtualDisplay") {
-            monitor_count = k.get_value::<u32, _>("MonitorCount").unwrap_or(1).clamp(1, 4);
+            monitor_count = k
+                .get_value::<u32, _>("MonitorCount")
+                .unwrap_or(1)
+                .clamp(1, 4);
             width = k.get_value::<u32, _>("PreferredWidth").unwrap_or(1920);
             height = k.get_value::<u32, _>("PreferredHeight").unwrap_or(1080);
             refresh = k.get_value::<u32, _>("PreferredRefresh").unwrap_or(60);
@@ -593,7 +749,10 @@ pub fn virtual_display_status() -> VirtualDisplayStatus {
     }
 }
 
-pub fn launch_virtual_display_script(script_name: &str, script_args: &[String]) -> Result<(), String> {
+pub fn launch_virtual_display_script(
+    script_name: &str,
+    script_args: &[String],
+) -> Result<(), String> {
     let dir = find_driver_dir().ok_or_else(|| {
         "Driver package not found (expected driver/dist/HkmVirtualDisplay.inf next to the app)."
             .to_string()
@@ -870,6 +1029,8 @@ pub struct ViewerSession {
     pub fps: f32,
     pub latency_ms: f32,
     pub last_seen: Instant,
+    pub encrypted: bool,
+    pub sas: String,
 }
 
 impl Default for ViewerSession {
@@ -892,6 +1053,8 @@ impl Default for ViewerSession {
             fps: 0.0,
             latency_ms: 0.0,
             last_seen: Instant::now(),
+            encrypted: false,
+            sas: String::new(),
         }
     }
 }
@@ -902,10 +1065,12 @@ pub struct ServerHandle {
     pub discovery: Arc<AtomicU64>,
     /// 1 while the server is ON and accepting viewers, 0 while it is OFF.
     pub online: Arc<AtomicU64>,
-    /// 1 when password protection/encryption is ON, 0 when viewers may join
-    /// without entering the 8-character password.
+    /// 1 when access-code protection is ON, 0 when viewers may join
+    /// without entering the access code.
     pub require_password: Arc<AtomicU64>,
-    /// Current encryption password (shared with the UI so the viewer
+    /// When true (default), reject unencrypted plaintext viewer handshakes.
+    pub require_encryption: Arc<AtomicBool>,
+    /// Current access code (shared with the UI so the viewer
     /// handshake always matches what the user set).
     pub password: Arc<Mutex<String>>,
     /// Default capture monitor ID (0 = primary monitor).
@@ -922,6 +1087,79 @@ pub struct ServerHandle {
     pub auto_switched_from: Option<u16>,
 }
 
+const MAX_VIEWER_CONNECTIONS: u32 = 32;
+const MAX_AUTH_FAILURES_PER_WINDOW: u32 = 5;
+const AUTH_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+type AuthFailures = Arc<Mutex<HashMap<IpAddr, (u32, Instant)>>>;
+
+struct ConnectionPermit(Arc<AtomicU32>);
+
+impl ConnectionPermit {
+    fn try_acquire(active: Arc<AtomicU32>) -> Option<Self> {
+        let mut current = active.load(Ordering::Relaxed);
+        loop {
+            if current >= MAX_VIEWER_CONNECTIONS {
+                return None;
+            }
+            match active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return Some(Self(active)),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ConnectionPermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn auth_is_rate_limited(peer: IpAddr, failures: &AuthFailures) -> bool {
+    let mut map = failures.lock().unwrap();
+    match map.get(&peer).copied() {
+        Some((count, started)) if started.elapsed() < AUTH_FAILURE_WINDOW => {
+            count >= MAX_AUTH_FAILURES_PER_WINDOW
+        }
+        Some(_) => {
+            map.remove(&peer);
+            false
+        }
+        None => false,
+    }
+}
+
+fn record_auth_failure(peer: IpAddr, failures: &AuthFailures) {
+    let now = Instant::now();
+    let mut map = failures.lock().unwrap();
+    if !map.contains_key(&peer) && map.len() >= 2048 {
+        map.retain(|_, (_, started)| started.elapsed() < AUTH_FAILURE_WINDOW);
+        if map.len() >= 2048 {
+            if let Some(oldest_peer) = map
+                .iter()
+                .min_by_key(|(_, (_, started))| *started)
+                .map(|(peer, _)| *peer)
+            {
+                map.remove(&oldest_peer);
+            }
+        }
+    }
+    let entry = map.entry(peer).or_insert((0, now));
+    if entry.1.elapsed() >= AUTH_FAILURE_WINDOW {
+        *entry = (0, now);
+    }
+    entry.0 = entry.0.saturating_add(1);
+}
+
+fn clear_auth_failures(peer: IpAddr, failures: &AuthFailures) {
+    failures.lock().unwrap().remove(&peer);
+}
+
 impl ServerHandle {
     pub fn stop(&self) {
         self.stop.store(1, Ordering::Relaxed);
@@ -935,7 +1173,8 @@ impl ServerHandle {
         self.discovery.load(Ordering::Relaxed) == 1
     }
     pub fn set_discovery(&self, on: bool) {
-        self.discovery.store(if on { 1 } else { 0 }, Ordering::Relaxed);
+        self.discovery
+            .store(if on { 1 } else { 0 }, Ordering::Relaxed);
     }
     pub fn set_online(&self, on: bool) {
         self.online.store(if on { 1 } else { 0 }, Ordering::Relaxed);
@@ -943,6 +1182,9 @@ impl ServerHandle {
     pub fn set_require_password(&self, on: bool) {
         self.require_password
             .store(if on { 1 } else { 0 }, Ordering::Relaxed);
+    }
+    pub fn set_require_encryption(&self, on: bool) {
+        self.require_encryption.store(on, Ordering::Relaxed);
     }
     pub fn set_password(&self, password: &str) {
         let mut p = self.password.lock().unwrap();
@@ -952,7 +1194,8 @@ impl ServerHandle {
         self.default_monitor.store(monitor_id, Ordering::Relaxed);
     }
     pub fn set_latency_profile(&self, profile: LatencyProfile) {
-        self.latency_profile.store(profile.as_u8(), Ordering::Relaxed);
+        self.latency_profile
+            .store(profile.as_u8(), Ordering::Relaxed);
     }
     pub fn set_audio_enabled(&self, on: bool) {
         self.audio_hub.set_enabled(on);
@@ -979,7 +1222,10 @@ pub fn bind_with_fallback(preferred: u16) -> Result<(TcpListener, u16, Option<u1
         let Some(candidate) = preferred.checked_add(offset) else {
             break;
         };
-        match TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), candidate)) {
+        match TcpListener::bind(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            candidate,
+        )) {
             Ok(listener) => {
                 let switched = if offset == 0 { None } else { Some(preferred) };
                 return Ok((listener, candidate, switched));
@@ -1029,10 +1275,13 @@ pub fn start_server_with_config(
     let discovery = Arc::new(AtomicU64::new(if initial_discovery { 1 } else { 0 }));
     let online = Arc::new(AtomicU64::new(if initial_online { 1 } else { 0 }));
     let require_password = Arc::new(AtomicU64::new(if initial_require_password { 1 } else { 0 }));
+    let require_encryption = Arc::new(AtomicBool::new(true));
     let default_monitor = Arc::new(AtomicU32::new(0));
     let client_monitors: Arc<Mutex<HashMap<String, u32>>> = Arc::new(Mutex::new(HashMap::new()));
+    let active_connections = Arc::new(AtomicU32::new(0));
+    let auth_failures: AuthFailures = Arc::new(Mutex::new(HashMap::new()));
     let latency_profile = Arc::new(AtomicU8::new(LatencyProfile::UltraLow.as_u8()));
-    let audio_hub = Arc::new(AudioHub::new(true));
+    let audio_hub = Arc::new(AudioHub::new(false));
     {
         let mut s = shared.inner.lock().unwrap();
         s.running = true;
@@ -1044,6 +1293,7 @@ pub fn start_server_with_config(
         discovery: discovery.clone(),
         online: online.clone(),
         require_password: require_password.clone(),
+        require_encryption: require_encryption.clone(),
         password: password.clone(),
         default_monitor: default_monitor.clone(),
         client_monitors: client_monitors.clone(),
@@ -1066,19 +1316,27 @@ pub fn start_server_with_config(
                 }
                 match listener.accept() {
                     Ok((stream, addr)) => {
+                        let Some(connection_permit) =
+                            ConnectionPermit::try_acquire(active_connections.clone())
+                        else {
+                            continue;
+                        };
                         let shared = shared.clone();
                         let password = password.clone();
                         let stop = stop.clone();
                         let broadcaster = broadcaster.clone();
                         let online = online.clone();
                         let require_password = require_password.clone();
+                        let require_encryption = require_encryption.clone();
                         let default_monitor = default_monitor.clone();
                         let client_monitors = client_monitors.clone();
                         let latency_profile = latency_profile.clone();
                         let audio_hub = audio_hub.clone();
+                        let auth_failures = auth_failures.clone();
                         thread::Builder::new()
                             .name("viewer-conn".into())
                             .spawn(move || {
+                                let _connection_permit = connection_permit;
                                 if let Err(e) = handle_connection(
                                     stream,
                                     addr,
@@ -1088,10 +1346,12 @@ pub fn start_server_with_config(
                                     stop,
                                     online,
                                     require_password,
+                                    require_encryption,
                                     default_monitor,
                                     client_monitors,
                                     latency_profile,
                                     audio_hub,
+                                    auth_failures,
                                 ) {
                                     eprintln!("viewer connection ended: {e}");
                                 }
@@ -1197,8 +1457,17 @@ fn write_line(msg: &Message, w: &mut dyn Write) -> Result<(), String> {
     w.flush().map_err(|e| e.to_string())
 }
 
-fn write_control(binary_mode: bool, msg: &Message, w: &mut dyn Write) -> Result<(), String> {
-    if binary_mode {
+fn write_control(
+    binary_mode: bool,
+    tx_cipher: &mut Option<StreamCipher>,
+    msg: &Message,
+    w: &mut dyn Write,
+) -> Result<(), String> {
+    if let Some(c) = tx_cipher.as_mut() {
+        let json = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
+        c.write_record(w, FRAME_TAG_JSON, &json)
+            .map_err(|e| e.to_string())
+    } else if binary_mode {
         crate::protocol::write_binary_json(w, msg).map_err(|e| e.to_string())
     } else {
         write_line(msg, w)
@@ -1209,6 +1478,8 @@ fn check_stop_or_rx(
     stop: &AtomicU64,
     online: &AtomicU64,
     binary_mode: bool,
+    tx_cipher: &mut Option<StreamCipher>,
+    audio_cipher: &Option<Arc<AudioCipher>>,
     stream: &mut TcpStream,
     rx: &mpsc::Receiver<ReaderEvent>,
     last_rtt_bits: &AtomicU32,
@@ -1224,6 +1495,7 @@ fn check_stop_or_rx(
     if stop.load(Ordering::Relaxed) != 0 || online.load(Ordering::Relaxed) == 0 {
         let _ = write_control(
             binary_mode,
+            tx_cipher,
             &Message::Bye {
                 reason: "Console server stopped.".to_string(),
             },
@@ -1253,7 +1525,11 @@ fn check_stop_or_rx(
             }
             ReaderEvent::Msg(Message::SetAudio { enabled }) => {
                 if enabled && viewer_audio_port > 0 {
-                    audio_hub.register_target(cid, SocketAddr::new(peer_ip, viewer_audio_port));
+                    audio_hub.register_target(
+                        cid,
+                        SocketAddr::new(peer_ip, viewer_audio_port),
+                        audio_cipher.clone(),
+                    );
                 } else {
                     audio_hub.remove_target(cid);
                 }
@@ -1319,10 +1595,12 @@ fn handle_connection(
     stop: Arc<AtomicU64>,
     online: Arc<AtomicU64>,
     require_password: Arc<AtomicU64>,
+    require_encryption: Arc<AtomicBool>,
     default_monitor: Arc<AtomicU32>,
     client_monitors: Arc<Mutex<HashMap<String, u32>>>,
     latency_profile: Arc<AtomicU8>,
     audio_hub: Arc<AudioHub>,
+    auth_failures: AuthFailures,
 ) -> Result<(), String> {
     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     stream
@@ -1333,20 +1611,34 @@ fn handle_connection(
         .map_err(|e| e.to_string())?;
     stream.set_nodelay(true).ok();
 
+    if auth_is_rate_limited(addr.ip(), &auth_failures) {
+        return Err("authentication temporarily rate-limited".to_string());
+    }
+
     let local_addr_str = stream
         .local_addr()
         .map(|a| a.to_string())
         .unwrap_or_default();
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
 
-    // Expect Hello (always JSON line for backward compatibility).
-    let mut first = String::new();
-    reader
-        .read_line(&mut first)
-        .map_err(|e| format!("read hello: {e}"))?;
+    // Expect Hello (always JSON line so E2EE capability can be negotiated cleanly).
+    let first =
+        crate::protocol::read_bounded_line(&mut reader, crate::protocol::MAX_HANDSHAKE_LINE_BYTES)
+            .map_err(|e| format!("read hello: {e}"))?
+            .ok_or_else(|| "viewer closed before hello".to_string())?;
     let hello: Message =
         crate::protocol::decode(first.trim()).ok_or_else(|| "bad hello".to_string())?;
-    let (cid, desc, os, hello_monitor_id, binary_mode, viewer_audio_port) = match hello {
+    let (
+        cid,
+        desc,
+        os,
+        hello_monitor_id,
+        binary_mode,
+        viewer_audio_port,
+        wants_e2ee,
+        client_pub,
+        client_nonce,
+    ) = match hello {
         Message::Hello {
             client_id,
             description,
@@ -1354,39 +1646,106 @@ fn handle_connection(
             monitor_id,
             binary_frames,
             audio_port,
+            e2ee,
+            client_pub,
+            client_nonce,
             ..
-        } => (client_id, description, os, monitor_id, binary_frames, audio_port),
+        } => (
+            client_id,
+            description,
+            os,
+            monitor_id,
+            binary_frames,
+            audio_port,
+            e2ee,
+            client_pub,
+            client_nonce,
+        ),
         _ => return Err("expected hello".to_string()),
     };
 
+    let enc_required = require_encryption.load(Ordering::Relaxed);
+    if enc_required && (!wants_e2ee || client_pub.is_none() || client_nonce.is_none()) {
+        let _ = write_line(
+            &Message::Error {
+                message: "Encrypted transport (ECDH P-256 + AES-256-GCM) is required by this console. Update HKM Display Viewer.".to_string(),
+            },
+            &mut stream,
+        );
+        return Err("plaintext viewer rejected".to_string());
+    }
+
     let salt = format!("{:x}", uuid::Uuid::new_v4().simple());
+    let (mut tx_cipher, mut rx_cipher, audio_cipher, sas, server_pub_opt, client_pub_opt) =
+        if wants_e2ee {
+            let c_pub = client_pub.ok_or_else(|| "missing client_pub".to_string())?;
+            let c_nonce = client_nonce.ok_or_else(|| "missing client_nonce".to_string())?;
+            let kp = EphemeralKeyPair::generate()?;
+            let s_pub = kp.public_b64.clone();
+            let crypto = kp.derive_session(true, &salt, &c_nonce, &c_pub, &s_pub)?;
+            (
+                Some(crypto.tx),
+                Some(crypto.rx),
+                Some(Arc::new(crypto.audio)),
+                crypto.sas,
+                Some(s_pub),
+                Some(c_pub),
+            )
+        } else {
+            (None, None, None, String::new(), None, None)
+        };
+    let is_encrypted = tx_cipher.is_some();
+
     write_line(
         &Message::Challenge {
             protocol: crate::protocol::PROTOCOL.to_string(),
             salt: salt.clone(),
             server_name: hostname(),
             server_version: APP_VERSION.to_string(),
+            e2ee: is_encrypted,
+            server_pub: server_pub_opt.clone(),
         },
         &mut stream,
     )?;
 
-    // Expect Auth.
-    let mut auth_line = String::new();
-    reader
-        .read_line(&mut auth_line)
-        .map_err(|e| format!("read auth: {e}"))?;
-    let auth: Message =
-        crate::protocol::decode(auth_line.trim()).ok_or_else(|| "bad auth".to_string())?;
+    // Expect Auth (inside encrypted AES-256-GCM envelope when E2EE is negotiated).
+    let auth: Message = if let Some(rx_c) = rx_cipher.as_mut() {
+        let (tag, payload) = rx_c
+            .read_record(&mut reader, crate::protocol::MAX_HANDSHAKE_LINE_BYTES)
+            .map_err(|e| format!("read encrypted auth: {e}"))?
+            .ok_or_else(|| "viewer closed before authentication".to_string())?;
+        if tag != FRAME_TAG_JSON {
+            return Err("expected json auth inside encrypted channel".to_string());
+        }
+        let text = std::str::from_utf8(&payload).map_err(|e| format!("utf8 auth: {e}"))?;
+        crate::protocol::decode(text.trim()).ok_or_else(|| "bad auth".to_string())?
+    } else {
+        let auth_line = crate::protocol::read_bounded_line(
+            &mut reader,
+            crate::protocol::MAX_HANDSHAKE_LINE_BYTES,
+        )
+        .map_err(|e| format!("read auth: {e}"))?
+        .ok_or_else(|| "viewer closed before authentication".to_string())?;
+        crate::protocol::decode(auth_line.trim()).ok_or_else(|| "bad auth".to_string())?
+    };
+
     let provided = match auth {
         Message::Auth { proof } => proof,
         _ => return Err("expected auth".to_string()),
     };
     let pw = password.lock().unwrap().clone();
-    let expected = proof(&salt, &pw);
+    let expected =
+        if let (Some(sp), Some(cp)) = (server_pub_opt.as_deref(), client_pub_opt.as_deref()) {
+            channel_bound_proof(&salt, &pw, sp, cp)
+        } else {
+            proof(&salt, &pw)
+        };
     let server_is_on = online.load(Ordering::Relaxed) == 1 && stop.load(Ordering::Relaxed) == 0;
     let needs_password = require_password.load(Ordering::Relaxed) == 1;
     if !server_is_on {
-        write_line(
+        write_control(
+            binary_mode,
+            &mut tx_cipher,
             &Message::AuthResult {
                 ok: false,
                 message: "The Console server is OFF. Turn the server ON on the Control page, then connect again."
@@ -1398,10 +1757,13 @@ fn handle_connection(
         return Err("server off".to_string());
     }
     if needs_password && provided != expected {
-        write_line(
+        record_auth_failure(addr.ip(), &auth_failures);
+        write_control(
+            binary_mode,
+            &mut tx_cipher,
             &Message::AuthResult {
                 ok: false,
-                message: "Invalid encryption password. Copy the 8-character password shown on the Control page."
+                message: "Invalid access code. Copy the current code shown on the Control page."
                     .to_string(),
                 client_id: cid,
             },
@@ -1409,7 +1771,10 @@ fn handle_connection(
         )?;
         return Err("auth failed".to_string());
     }
-    write_line(
+    clear_auth_failures(addr.ip(), &auth_failures);
+    write_control(
+        binary_mode,
+        &mut tx_cipher,
         &Message::AuthResult {
             ok: true,
             message: "Authenticated".to_string(),
@@ -1423,7 +1788,7 @@ fn handle_connection(
         map.entry(cid.clone()).or_insert(req_mid);
     }
 
-    // Session parameters including available host monitors, binary video & UDP audio flags.
+    // Session parameters including available host monitors, binary video, UDP audio & E2EE flags.
     let profile_now = LatencyProfile::from_u8(latency_profile.load(Ordering::Relaxed));
     let monitors = list_monitors();
     let target_mid = resolve_target_monitor(&cid, &client_monitors, &default_monitor);
@@ -1432,28 +1797,50 @@ fn handle_connection(
         .or_else(|| monitors.iter().find(|m| m.is_primary))
         .or_else(|| monitors.first());
     let (mut active_mid, mut active_mname, w, h, fps) = if let Some(m) = active_mon {
-        (m.id, m.name.clone(), m.width, m.height, profile_now.target_fps())
+        (
+            m.id,
+            m.name.clone(),
+            m.width,
+            m.height,
+            profile_now.target_fps(),
+        )
     } else {
         let (pw, ph, _pfps) = session_geometry();
         (0, "Primary".to_string(), pw, ph, profile_now.target_fps())
     };
     let audio_active = audio_hub.is_enabled() && viewer_audio_port > 0;
     if audio_active {
-        audio_hub.register_target(&cid, SocketAddr::new(addr.ip(), viewer_audio_port));
+        audio_hub.register_target(
+            &cid,
+            SocketAddr::new(addr.ip(), viewer_audio_port),
+            audio_cipher.clone(),
+        );
     }
-    write_line(
+    write_control(
+        binary_mode,
+        &mut tx_cipher,
         &Message::Session {
             wall_index: None,
             width: w,
             height: h,
             fps,
-            monitor_id: if active_mid > 0 { Some(active_mid) } else { None },
+            monitor_id: if active_mid > 0 {
+                Some(active_mid)
+            } else {
+                None
+            },
             monitors: monitors.clone(),
             binary_frames: binary_mode,
             audio_enabled: audio_active,
             audio_rate: AUDIO_SAMPLE_RATE,
             audio_channels: AUDIO_CHANNELS,
             latency_profile: profile_now.code().to_string(),
+            encrypted: is_encrypted,
+            sas: if is_encrypted {
+                Some(sas.clone())
+            } else {
+                None
+            },
         },
         &mut stream,
     )?;
@@ -1480,6 +1867,8 @@ fn handle_connection(
         v.fps = 0.0;
         v.latency_ms = 0.0;
         v.last_seen = Instant::now();
+        v.encrypted = is_encrypted;
+        v.sas = sas.clone();
     }
 
     let mut guard = SessionGuard {
@@ -1510,19 +1899,39 @@ fn handle_connection(
         .name("viewer-rx".into())
         .spawn(move || {
             let mut br = reader;
+            let mut rx_c = rx_cipher;
             while !reader_stop_bg.load(Ordering::Relaxed) {
-                let maybe_msg = if binary_mode {
-                    match crate::protocol::read_binary_packet(&mut br) {
+                let maybe_msg = if let Some(c) = rx_c.as_mut() {
+                    match c.read_record(&mut br, crate::protocol::MAX_CONTROL_LINE_BYTES + 64) {
+                        Ok(None) => Ok(None),
+                        Ok(Some((FRAME_TAG_JSON, payload))) => {
+                            match std::str::from_utf8(&payload) {
+                                Ok(t) => Ok(crate::protocol::decode(t.trim())),
+                                Err(e) => {
+                                    Err(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                                }
+                            }
+                        }
+                        Ok(Some(_)) => continue,
+                        Err(e) => Err(e),
+                    }
+                } else if binary_mode {
+                    match crate::protocol::read_binary_packet_with_limit(
+                        &mut br,
+                        crate::protocol::MAX_CONTROL_LINE_BYTES,
+                    ) {
                         Ok(Some(BinaryPacket::Json(msg))) => Ok(Some(msg)),
                         Ok(Some(_)) => continue,
                         Ok(None) => Ok(None),
                         Err(e) => Err(e),
                     }
                 } else {
-                    let mut line = String::new();
-                    match br.read_line(&mut line) {
-                        Ok(0) => Ok(None),
-                        Ok(_) => Ok(crate::protocol::decode(line.trim())),
+                    match crate::protocol::read_bounded_line(
+                        &mut br,
+                        crate::protocol::MAX_CONTROL_LINE_BYTES,
+                    ) {
+                        Ok(None) => Ok(None),
+                        Ok(Some(line)) => Ok(crate::protocol::decode(line.trim())),
                         Err(e) => Err(e),
                     }
                 };
@@ -1535,7 +1944,8 @@ fn handle_connection(
                         if let Message::Stats { ack_seq, .. } = &msg {
                             if *ack_seq > 0 {
                                 let map = sent_times_bg.lock().unwrap();
-                                if let Some((_, sent_at)) = map.iter().find(|(s, _)| *s == *ack_seq) {
+                                if let Some((_, sent_at)) = map.iter().find(|(s, _)| *s == *ack_seq)
+                                {
                                     let rtt = sent_at.elapsed().as_secs_f32() * 1000.0;
                                     last_rtt_bg.store(rtt.to_bits(), Ordering::Relaxed);
                                 }
@@ -1576,6 +1986,8 @@ fn handle_connection(
             &stop,
             &online,
             binary_mode,
+            &mut tx_cipher,
+            &audio_cipher,
             &mut stream,
             &rx,
             &last_rtt_bits,
@@ -1605,6 +2017,7 @@ fn handle_connection(
             active_mname = cap_name.clone();
             let _ = write_control(
                 binary_mode,
+                &mut tx_cipher,
                 &Message::Session {
                     wall_index: None,
                     width: fw,
@@ -1617,6 +2030,12 @@ fn handle_connection(
                     audio_rate: AUDIO_SAMPLE_RATE,
                     audio_channels: AUDIO_CHANNELS,
                     latency_profile: cur_profile.code().to_string(),
+                    encrypted: is_encrypted,
+                    sas: if is_encrypted {
+                        Some(sas.clone())
+                    } else {
+                        None
+                    },
                 },
                 &mut stream,
             );
@@ -1627,6 +2046,8 @@ fn handle_connection(
             &stop,
             &online,
             binary_mode,
+            &mut tx_cipher,
+            &audio_cipher,
             &mut stream,
             &rx,
             &last_rtt_bits,
@@ -1651,7 +2072,11 @@ fn handle_connection(
         }
 
         let rtt_now = f32::from_bits(last_rtt_bits.load(Ordering::Relaxed));
-        let send_res = if binary_mode {
+        let send_res = if let Some(c) = tx_cipher.as_mut() {
+            let payload = encode_binary_video_payload(seq, rtt_now, &jpeg);
+            c.write_record(&mut stream, FRAME_TAG_VIDEO, &payload)
+                .map_err(|e| e.to_string())
+        } else if binary_mode {
             crate::protocol::write_binary_video(&mut stream, seq, rtt_now, &jpeg)
                 .map_err(|e| e.to_string())
         } else {
@@ -1791,7 +2216,9 @@ pub fn capture_monitor(monitor_id: Option<u32>) -> Result<(u32, String, image::R
     } else {
         raw_name
     };
-    let img = target.capture_image().map_err(|e| format!("capture: {e}"))?;
+    let img = target
+        .capture_image()
+        .map_err(|e| format!("capture: {e}"))?;
     Ok((id, name, img))
 }
 
@@ -1988,7 +2415,8 @@ mod tests {
                 let _ = stream.flush();
             }
         });
-        let dir = std::env::temp_dir().join(format!("hkm_upd_test_{}", uuid::Uuid::new_v4().simple()));
+        let dir =
+            std::env::temp_dir().join(format!("hkm_upd_test_{}", uuid::Uuid::new_v4().simple()));
         let dest = dir.join("display-console-9.9.9.exe");
         let mut last_bytes = 0u64;
         let bytes = download_file_with_progress(

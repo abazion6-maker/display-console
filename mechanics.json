@@ -1,7 +1,7 @@
 {
   "product": "HKM DISPLAY CONSOLE",
   "companion": "HKM Display Viewer",
-  "version": "1.1.0",
+  "version": "1.1.1-candidate",
   "android_package": "com.displayconsole.viewer",
   "protocol": {
     "name": "display-console-1",
@@ -11,8 +11,9 @@
     "tcp_port_env": "DISPLAY_CONSOLE_PORT",
     "udp_discovery_port": 29453,
     "udp_targets": ["255.255.255.255", "127.0.0.1"],
-    "auth": "sha256(salt + password)",
-    "video_encoding": "base64 JPEG",
+    "auth": "channel-bound sha256(salt + access_code + server_pub + client_pub) inside ECDH P-256 + AES-256-GCM",
+    "transport_encryption": "ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM (TCP 0x03 sequential nonces, UDP HKME 64-packet anti-replay)",
+    "video_encoding": "encrypted binary JPEG (legacy plaintext rejected by default)",
     "jpeg_quality": 80,
     "frame_cache_ms": 33,
     "rtt_tracking": {
@@ -42,8 +43,14 @@
     "close_delay_s": 0,
     "diagnostic_duration_s": 5,
     "switch_duration_s": 5,
-    "access_code_length": 8,
+    "access_code_length": 16,
     "access_code_charset": "0-9A-F",
+    "password_protection_enabled": true,
+    "audio_capture_enabled": false,
+    "latency_profile_default": "ultra_low (720p, 30 fps)",
+    "max_viewer_connections": 32,
+    "max_handshake_line_bytes": 65536,
+    "max_control_line_bytes": 65536,
     "data_dir_env": "HKM_CONSOLE_DATA_DIR",
     "diagnostics_folder": "HKMDisplayConsoleRuntimeDiagnostics",
     "settings_export_file": "hkm-display-console-settings.json"
@@ -62,7 +69,8 @@
     "supported_formats": ["plain version.txt", "GitHub Releases JSON"],
     "auto_download": true,
     "auto_install": true,
-    "pe_magic_check": true,
+    "https_required": true,
+    "asset_sha256_required": true,
     "updater_helper": "apply_hkm_update.cmd"
   },
   "theme": {
@@ -113,6 +121,11 @@
     "Diagnostics & Logs",
     "Health Check"
   ],
+  "capabilities": {
+    "usb_forwarding_implemented": false,
+    "media_transport_encrypted": true,
+    "pinned_device_identity": false
+  },
   "components": [
     {
       "name": "display-console",
@@ -127,8 +140,8 @@
     {
       "name": "HKM Display Viewer (Android & Smart TV)",
       "entry": "android/app/src/main/java/com/displayconsole/viewer/MainActivity.java",
-      "stack": "Java (no third-party dependencies), minSdk 24, targetSdk 34, binary JPEG, low-latency UDP AudioTrack, in-app APK auto-updater, Android TV Leanback + D-pad",
-      "artifact": "android/dist/DisplayViewer-1.1.0.apk"
+      "stack": "Java (no third-party dependencies), minSdk 24, targetSdk 34, ECDH P-256 + AES-256-GCM, binary JPEG, encrypted low-latency UDP AudioTrack, in-app APK auto-updater, Android TV Leanback + D-pad",
+      "artifact": "android/dist/DisplayViewer-1.1.1.apk (built & signed locally; gitignored)"
     },
     {
       "name": "HkmVirtualDisplay",

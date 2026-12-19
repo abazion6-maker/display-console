@@ -1,6 +1,6 @@
 # HKM DISPLAY CONSOLE — Architecture & Mechanics Reference
 
-Version: **1.1.0** · Protocol: **`display-console-1`** (legacy JSON + `binary_frames` v2 envelope + `HKMA` UDP PCM audio) · Android Package: **`com.displayconsole.viewer`**
+Version: **1.1.1 candidate** · Protocol: **`display-console-1`** (legacy JSON + `binary_frames` v2 envelope + `HKMA` UDP PCM audio) · Android Package: **`com.displayconsole.viewer`**
 
 This document describes the architecture, wire protocol, persistence schema, brand theme, animation primitives, validation rules, and update-release configuration of **HKM DISPLAY CONSOLE** and its companion **Display Viewer** (Windows desktop and Android).
 
@@ -12,15 +12,15 @@ This document describes the architecture, wire protocol, persistence schema, bra
 | --- | --- | --- |
 | `display-console` | `src/main.rs` | Desktop host console built with Rust + `eframe`/`egui` 0.31.1 |
 | `display-viewer` | `src/viewer_main.rs` | Desktop viewer client with async LAN discovery and off-thread JPEG decoding |
-| `display_console` library | `src/lib.rs` | Shared `backend`, `db`, `model`, `protocol`, `theme`, and `widgets` modules |
-| `integration_test` | `src/bin/integration_test.rs` | End-to-end TCP server test (bad password rejection, auth, session, frame, stats ack, clean `Bye`) |
-| Android `HKM Display Viewer` | `android/` | Zero-dependency Java phone/tablet/Android TV viewer (`minSdk 24`, `targetSdk 34`, Leanback banner, D-pad, binary video, low-latency `AudioTrack`, in-app APK auto-updater) packaged into `android/dist/DisplayViewer-1.1.0.apk` |
+| `display_console` library | `src/lib.rs` | Shared `audio`, `backend`, `crypto`, `db`, `model`, `protocol`, `theme`, and `widgets` modules |
+| `integration_test` | `src/bin/integration_test.rs` | End-to-end E2EE TCP server test (plaintext rejection, bad password inside E2EE, encrypted session/frame, stats ack, clean `Bye`) |
+| Android `HKM Display Viewer` | `android/` | Zero-dependency Java phone/tablet/Android TV viewer (`minSdk 24`, `targetSdk 34`, Leanback banner, D-pad, ECDH P-256 + AES-256-GCM E2EE, binary video, encrypted low-latency `AudioTrack`, in-app APK auto-updater); `android/dist/DisplayViewer-1.1.1.apk` built & signed locally (gitignored) |
 | `HkmVirtualDisplay` | `driver/` | Native Windows UMDF 2 / `IddCx 1.4` virtual display driver (`HkmVirtualDisplay.dll`, `.inf`, `.cat`) adding 1–4 extended displays |
 
 ### CLI Flags
 
 - `display-console`: `--screenshot <path>`, `--page <control|connect|interfaces|connections|videowall|diagnostics|systeminfo|incompatible|security|troubleshoot>`, `--size <WxH>`, `--tour`, `--no-tour`, `--tour-step <n>`
-- `display-viewer`: `--screenshot <path>`, `--connect <host[:port]>`, `--password <8-hex>`
+- `display-viewer`: `--screenshot <path>`, `--connect <host[:port]>`, `--password <16-hex>`
 
 ### Environment Variables
 
@@ -34,12 +34,12 @@ This document describes the architecture, wire protocol, persistence schema, bra
 
 ## 2. Wire Protocol (`display-console-1`)
 
-Transport: newline-delimited JSON over TCP port **29452** (with automatic fallback to `preferred+1..=preferred+30` or an OS-assigned port if busy); UDP discovery announcements broadcast to `255.255.255.255:29453` and local loopback `127.0.0.1:29453` every 2 seconds while discovery is enabled.
+Transport: JSON `Hello`/`Challenge` negotiation over TCP port **29452** (with automatic fallback to `preferred+1..=preferred+30` or an OS-assigned port if busy), immediately upgraded to **ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM** encrypted records (`0x03`, strict sequential 96-bit nonces) covering auth, control, and binary JPEG video frames. Plaintext viewers are rejected by default. UDP discovery announcements broadcast to `255.255.255.255:29453` and local loopback `127.0.0.1:29453` every 2 seconds while discovery is enabled. UDP audio datagrams (`HKME`) are AES-256-GCM encrypted with a 64-packet sliding anti-replay window.
 
 Announcement format:
 
 ```text
-DISPLAY-CONSOLE v1.1.0 host=<HOSTNAME> ip=<IPV4> port=<BOUND_TCP_PORT>
+DISPLAY-CONSOLE v1.1.1 host=<HOSTNAME> ip=<IPV4> port=<BOUND_TCP_PORT>
 ```
 
 ### Message Types
@@ -91,7 +91,7 @@ Flushing to SQLite is fingerprint-gated so idle UI frames perform no unnecessary
 | Default Wall Resolution | `3840 x 2160` @ `60 fps` | FPS options: `60`, `30` |
 | Connection Loss Delay | `45,000 ms` (`45 s`) | Validated integer input |
 | Connection Close Delay | `0 s` | Validated integer input |
-| Access Code | 8 uppercase hex chars (`0-9`, `A-F`) | Generated from `uuid::Uuid::new_v4()` bytes |
+| Access Code | 16 uppercase hex chars (`0-9`, `A-F`) | Generated from the first 8 bytes of a v4 UUID; legacy 8-character codes remain accepted |
 | Diagnostic Run Duration | `5 s` | Uses shimmer progress indicator |
 | Server Switch Duration | `5 s` | Animated transition state |
 | Diagnostics Export | `HKMDisplayConsoleRuntimeDiagnostics` / `hkm-display-console-settings.json` | Written under `data_dir()` |
@@ -137,8 +137,8 @@ Palette: **HKM Cobalt & Midnight Slate Blue** (`src/theme.rs` and `android/app/s
 
 ## 6. Updates & Releases
 
-- Source of truth version file: [`version.txt`](version.txt) (`1.1.0`)
+- Source of truth version file: [`version.txt`](version.txt) (`1.1.1` candidate; publish with matching release assets)
 - Default update check URL: `https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt`
 - Also supports GitHub Releases JSON payloads (`tag_name`, `html_url`, `assets[]`), e.g. `https://api.github.com/repos/abazion6-maker/display-console/releases/latest` via `HKM_UPDATE_URL`.
-- When a newer version is found, the footer shows **Install v\<ver\>**; clicking it auto-downloads `display-console.exe` (and `display-viewer.exe` when available) with live progress, verifies the PE `MZ` header, launches a detached `apply_hkm_update.cmd` helper that waits for the running PID, swaps EXEs with `.bak` backups, relaunches the app, and exits cleanly.
+- When a newer version is found, the footer shows **Install v\<ver\>**; auto-install requires HTTPS and a matching GitHub Release SHA-256 digest before launching the detached updater helper.
 - Release notes: [`RELEASE_NOTES.md`](RELEASE_NOTES.md)

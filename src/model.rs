@@ -46,12 +46,18 @@ pub struct UpdateResultMsg {
     pub version: String,
     pub release_url: String,
     pub console_asset_url: Option<String>,
+    pub console_asset_sha256: Option<String>,
     pub viewer_asset_url: Option<String>,
+    pub viewer_asset_sha256: Option<String>,
     pub error: Option<String>,
 }
 
 pub enum UpdateDownloadMsg {
-    Progress { downloaded: u64, total: u64, label: String },
+    Progress {
+        downloaded: u64,
+        total: u64,
+        label: String,
+    },
     Ready {
         version: String,
         console_path: PathBuf,
@@ -61,10 +67,8 @@ pub enum UpdateDownloadMsg {
 }
 
 use std::sync::OnceLock;
-pub static UPDATE_CELL: OnceLock<std::sync::Mutex<Option<UpdateResultMsg>>> =
-    OnceLock::new();
-pub static UPDATE_DL_CELL: OnceLock<std::sync::Mutex<Option<UpdateDownloadMsg>>> =
-    OnceLock::new();
+pub static UPDATE_CELL: OnceLock<std::sync::Mutex<Option<UpdateResultMsg>>> = OnceLock::new();
+pub static UPDATE_DL_CELL: OnceLock<std::sync::Mutex<Option<UpdateDownloadMsg>>> = OnceLock::new();
 
 pub fn update_cell() -> &'static std::sync::Mutex<Option<UpdateResultMsg>> {
     UPDATE_CELL.get_or_init(|| std::sync::Mutex::new(None))
@@ -74,13 +78,12 @@ pub fn update_dl_cell() -> &'static std::sync::Mutex<Option<UpdateDownloadMsg>> 
     UPDATE_DL_CELL.get_or_init(|| std::sync::Mutex::new(None))
 }
 
-/// Generate an 8-character uppercase hexadecimal access code (0-9, A-F).
+/// Generate a 16-character uppercase hexadecimal access code (0-9, A-F).
 pub fn random_password() -> String {
     let bytes = *uuid::Uuid::new_v4().as_bytes();
-    let mut out = String::with_capacity(8);
+    let mut out = String::with_capacity(16);
     for b in bytes.iter().take(8) {
-        let v = (*b % 16) as u32;
-        out.push(char::from_digit(v, 16).unwrap().to_ascii_uppercase());
+        out.push_str(&format!("{b:02X}"));
     }
     out
 }
@@ -723,7 +726,9 @@ pub struct State {
     pub update_version: String,
     pub update_msi: String,
     pub update_console_asset_url: Option<String>,
+    pub update_console_asset_sha256: Option<String>,
     pub update_viewer_asset_url: Option<String>,
+    pub update_viewer_asset_sha256: Option<String>,
     pub update_checking: bool,
     pub update_downloading: bool,
     pub update_installing: bool,
@@ -766,7 +771,7 @@ impl State {
             switching_until: None,
             switch_progress: None,
             auto_start: true,
-            encryption_enabled: false,
+            encryption_enabled: true,
             password: random_password(),
             loss_delay_ms: DEFAULT_LOSS_DELAY_MS,
             loss_delay_input: "45".to_string(),
@@ -785,7 +790,7 @@ impl State {
             preview_viewer_id: None,
             pending_monitor_updates: Vec::new(),
             latency_profile: crate::protocol::LatencyProfile::UltraLow,
-            audio_enabled: true,
+            audio_enabled: false,
             audio_capturing: false,
             clients: Vec::new(),
             selected_client: None,
@@ -826,7 +831,9 @@ impl State {
             update_version: String::new(),
             update_msi: String::new(),
             update_console_asset_url: None,
+            update_console_asset_sha256: None,
             update_viewer_asset_url: None,
+            update_viewer_asset_sha256: None,
             update_checking: false,
             update_downloading: false,
             update_installing: false,
@@ -852,10 +859,31 @@ impl State {
         // Settings
         self.server_on = db.setting_get("server_on", "1") == "1";
         self.auto_start = db.setting_get("auto_start", "1") == "1";
-        self.encryption_enabled = db.setting_get("encryption_enabled", "0") == "1";
+        self.encryption_enabled = db.setting_get("encryption_enabled", "1") == "1";
         let saved_pw = db.setting_get("password", "");
         if !saved_pw.is_empty() {
-            self.password = saved_pw;
+            match crate::db::unprotect_secret(&saved_pw) {
+                Ok(password) => {
+                    self.password = password;
+                    if !saved_pw.starts_with("dpapi:v1:") {
+                        if let Ok(protected) = crate::db::protect_secret(&self.password) {
+                            if let Err(e) = db.setting_set("password", &protected) {
+                                eprintln!("could not migrate saved access code to DPAPI: {e}");
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("could not decrypt saved access code: {e}");
+                    self.password = random_password();
+                    if let Ok(protected) = crate::db::protect_secret(&self.password) {
+                        let _ = db.setting_set("password", &protected);
+                    }
+                    self.notice = Some(Notice::error(
+                        "The saved access code could not be opened for this Windows account. A new code was generated; reconnect viewers with the displayed code.",
+                    ));
+                }
+            }
         }
         self.loss_delay_ms = db
             .setting_get("loss_delay_ms", &DEFAULT_LOSS_DELAY_MS.to_string())
@@ -880,7 +908,7 @@ impl State {
         self.latency_profile = crate::protocol::LatencyProfile::from_code(
             &db.setting_get("latency_profile", "ultra_low"),
         );
-        self.audio_enabled = db.setting_get("audio_enabled", "1") == "1";
+        self.audio_enabled = db.setting_get("audio_enabled", "0") == "1";
 
         // Walls
         if let Ok(walls) = db.walls_load() {
@@ -974,8 +1002,16 @@ impl State {
                     c.x = row.x;
                     c.y = row.y;
                     c.rotation = row.rotation;
-                    c.disp_w = if row.disp_w != 0 { row.disp_w } else { c.width as i32 };
-                    c.disp_h = if row.disp_h != 0 { row.disp_h } else { c.height as i32 };
+                    c.disp_w = if row.disp_w != 0 {
+                        row.disp_w
+                    } else {
+                        c.width as i32
+                    };
+                    c.disp_h = if row.disp_h != 0 {
+                        row.disp_h
+                    } else {
+                        c.height as i32
+                    };
                     c.contrast = row.contrast.clamp(-100, 100);
                     c.brightness = row.brightness.clamp(-100, 100);
                     c.quality = row.quality.clamp(1, 100);
@@ -1098,7 +1134,7 @@ impl State {
             "encryption_enabled",
             if self.encryption_enabled { "1" } else { "0" },
         )?;
-        db.setting_set("password", &self.password)?;
+        db.setting_set("password", &crate::db::protect_secret(&self.password)?)?;
         db.setting_set("loss_delay_ms", &self.loss_delay_ms.to_string())?;
         db.setting_set("close_delay_s", &self.close_delay_s.to_string())?;
         db.setting_set("lan_enabled", if self.lan_enabled { "1" } else { "0" })?;
@@ -1122,7 +1158,12 @@ impl State {
         db.setting_set("server_ip", &crate::backend::primary_ipv4())?;
 
         for w in self.walls.values() {
-            db.wall_upsert(w.index as i64, w.width as i64, w.height as i64, w.fps as i64)?;
+            db.wall_upsert(
+                w.index as i64,
+                w.width as i64,
+                w.height as i64,
+                w.fps as i64,
+            )?;
         }
         let now = now_stamp();
         let bumps = std::mem::take(&mut self.pending_session_bumps);
@@ -1149,12 +1190,18 @@ impl State {
     pub fn refresh_monitors(&mut self) {
         self.monitors = crate::backend::list_monitors();
         if self.default_monitor_id > 0
-            && !self.monitors.iter().any(|m| m.id == self.default_monitor_id)
+            && !self
+                .monitors
+                .iter()
+                .any(|m| m.id == self.default_monitor_id)
         {
             self.default_monitor_id = 0;
         }
         if self.preview_monitor_id > 0
-            && !self.monitors.iter().any(|m| m.id == self.preview_monitor_id)
+            && !self
+                .monitors
+                .iter()
+                .any(|m| m.id == self.preview_monitor_id)
         {
             self.preview_monitor_id = self.default_monitor_id;
         }
@@ -1165,7 +1212,9 @@ impl State {
         self.preview_monitor_id = monitor_id;
         self.preview_viewer_id = None;
         let label = self.monitor_label(monitor_id);
-        self.notice = Some(Notice::ok(format!("Default capture screen set to {label}.")));
+        self.notice = Some(Notice::ok(format!(
+            "Default capture screen set to {label}."
+        )));
     }
 
     pub fn set_client_monitor(&mut self, client_id: &str, monitor_id: u32) {
@@ -1465,14 +1514,14 @@ impl State {
         self.encryption_enabled = enabled;
         self.restart_briefly();
         self.control_message = Some(format!(
-            "Password protection and encryption {}. Server restarted.",
+            "Password protection {}. Server restarted.",
             if enabled { "ON" } else { "OFF" }
         ));
     }
 
     pub fn generate_password(&mut self) {
         self.password = random_password();
-        self.control_message = Some("New 8-character encryption password generated.".to_string());
+        self.control_message = Some("New 16-character access code generated.".to_string());
     }
 
     /// Starts the 5-second channel transition timer for LAN / Android USB / iOS USB toggles.
@@ -1524,7 +1573,8 @@ impl State {
                 self.loss_delay_ms = -1;
                 self.loss_delay_input = "-1".to_string();
                 self.loss_delay_hint = Some("Infinite delay saved.".to_string());
-                self.control_message = Some("Connection loss delay set to infinite (-1).".to_string());
+                self.control_message =
+                    Some("Connection loss delay set to infinite (-1).".to_string());
             }
             Ok(v) if v >= 0 => {
                 self.loss_delay_ms = v.saturating_mul(1000);
@@ -1611,8 +1661,8 @@ impl State {
             "server": {
                 "on": self.server_on,
                 "auto_start": self.auto_start,
-                "encryption_enabled": self.encryption_enabled,
-                "encryption_password": self.password,
+                "password_protection_enabled": self.encryption_enabled,
+                "access_code_redacted": true,
                 "connection_loss_delay_ms": self.loss_delay_ms,
                 "connection_close_delay_s": self.close_delay_s
             },
@@ -1736,7 +1786,9 @@ impl State {
         idxs.sort_by(|&a, &b| {
             let ca = &self.clients[a];
             let cb = &self.clients[b];
-            ca.x.cmp(&cb.x).then(ca.y.cmp(&cb.y)).then(ca.id.cmp(&cb.id))
+            ca.x.cmp(&cb.x)
+                .then(ca.y.cmp(&cb.y))
+                .then(ca.id.cmp(&cb.id))
         });
         idxs
     }
@@ -1777,7 +1829,11 @@ impl State {
         }
     }
 
-    pub fn assign_client_to_wall(&mut self, client_id: &str, wall_index: u32) -> Result<(), String> {
+    pub fn assign_client_to_wall(
+        &mut self,
+        client_id: &str,
+        wall_index: u32,
+    ) -> Result<(), String> {
         if wall_index > WALL_INDEX_MAX {
             return Err("*Accepted value: 0 - 100".to_string());
         }
@@ -2161,7 +2217,11 @@ impl State {
             summary.push_str(&format!("Server: {}\n", self.status_text()));
             summary.push_str(&format!(
                 "Start type: {}\n",
-                if self.auto_start { "Automatic" } else { "Manual" }
+                if self.auto_start {
+                    "Automatic"
+                } else {
+                    "Manual"
+                }
             ));
             summary.push_str(&format!(
                 "Encryption: {}\n",
@@ -2303,7 +2363,8 @@ impl State {
             detail: if !self.incompatible_flags.iter().any(|&f| f) {
                 "No incompatible display-filter or overlay software flagged.".to_string()
             } else {
-                "Detected flagged incompatible software in Diagnostics -> Incompatible Products.".to_string()
+                "Detected flagged incompatible software in Diagnostics -> Incompatible Products."
+                    .to_string()
             },
         });
         let vpn_adapters: Vec<&str> = self
@@ -2386,7 +2447,9 @@ impl State {
                     version: info.version,
                     release_url: info.release_url,
                     console_asset_url: info.console_asset_url,
+                    console_asset_sha256: info.console_asset_sha256,
                     viewer_asset_url: info.viewer_asset_url,
+                    viewer_asset_sha256: info.viewer_asset_sha256,
                     error: None,
                 },
                 Ok(None) => UpdateResultMsg {
@@ -2394,7 +2457,9 @@ impl State {
                     version: String::new(),
                     release_url: String::new(),
                     console_asset_url: None,
+                    console_asset_sha256: None,
                     viewer_asset_url: None,
+                    viewer_asset_sha256: None,
                     error: None,
                 },
                 Err(e) => UpdateResultMsg {
@@ -2402,7 +2467,9 @@ impl State {
                     version: String::new(),
                     release_url: String::new(),
                     console_asset_url: None,
+                    console_asset_sha256: None,
                     viewer_asset_url: None,
+                    viewer_asset_sha256: None,
                     error: Some(e),
                 },
             };
@@ -2417,11 +2484,27 @@ impl State {
             return;
         }
         let Some(console_url) = self.update_console_asset_url.clone() else {
-            self.update_error = Some("No downloadable binary URL found for this release.".to_string());
+            self.update_error =
+                Some("No downloadable binary URL found for this release.".to_string());
             self.notice = Some(Notice::error("No downloadable update binary URL found."));
             return;
         };
+        let Some(console_sha256) = self.update_console_asset_sha256.clone() else {
+            self.update_error = Some("Release metadata has no trusted console SHA-256 digest; automatic install is blocked.".to_string());
+            self.notice = Some(Notice::error(
+                "This release cannot be verified for automatic installation.",
+            ));
+            return;
+        };
         let viewer_url = self.update_viewer_asset_url.clone();
+        let viewer_sha256 = self.update_viewer_asset_sha256.clone();
+        if viewer_url.is_some() && viewer_sha256.is_none() {
+            self.update_error = Some("Release metadata has no trusted viewer SHA-256 digest; automatic install is blocked.".to_string());
+            self.notice = Some(Notice::error(
+                "This release cannot be verified for automatic installation.",
+            ));
+            return;
+        }
         let version = self.update_version.clone();
         self.update_downloading = true;
         self.update_progress = 0.0;
@@ -2434,10 +2517,11 @@ impl State {
         std::thread::spawn(move || {
             let dir = std::env::temp_dir().join("hkm-display-console-update");
             let console_dest = dir.join(format!("display-console-{version}.exe"));
-            let res = crate::backend::download_file_with_progress(
+            let res = crate::backend::download_file_with_sha256(
                 &console_url,
                 &console_dest,
                 true,
+                &console_sha256,
                 |downloaded, total| {
                     let label = if total > 0 {
                         let pct = (downloaded as f64 / total as f64 * 100.0).min(100.0);
@@ -2470,12 +2554,13 @@ impl State {
             };
 
             let mut viewer_path = None;
-            if let Some(v_url) = viewer_url {
+            if let (Some(v_url), Some(v_sha256)) = (viewer_url, viewer_sha256) {
                 let viewer_dest = dir.join(format!("display-viewer-{version}.exe"));
-                if crate::backend::download_file_with_progress(
+                if crate::backend::download_file_with_sha256(
                     &v_url,
                     &viewer_dest,
                     true,
+                    &v_sha256,
                     |downloaded, total| {
                         let label = if total > 0 {
                             let pct = (downloaded as f64 / total as f64 * 100.0).min(100.0);
@@ -2523,7 +2608,9 @@ impl State {
                     self.update_version = msg.version.clone();
                     self.update_msi = msg.release_url;
                     self.update_console_asset_url = msg.console_asset_url;
+                    self.update_console_asset_sha256 = msg.console_asset_sha256;
                     self.update_viewer_asset_url = msg.viewer_asset_url;
+                    self.update_viewer_asset_sha256 = msg.viewer_asset_sha256;
                     self.update_error = None;
                     self.notice = Some(Notice::ok(format!(
                         "HKM DISPLAY CONSOLE v{} is ready. Click 'Install v{}' to auto-download and install.",
@@ -2535,7 +2622,9 @@ impl State {
                     self.update_version = String::new();
                     self.update_msi = String::new();
                     self.update_console_asset_url = None;
+                    self.update_console_asset_sha256 = None;
                     self.update_viewer_asset_url = None;
+                    self.update_viewer_asset_sha256 = None;
                     self.update_error = None;
                     let text = format!(
                         "HKM DISPLAY CONSOLE v{} is up to date.",
@@ -2590,9 +2679,8 @@ impl State {
                         }
                         Err(e) => {
                             self.update_error = Some(e.clone());
-                            self.notice = Some(Notice::error(format!(
-                                "Could not launch updater: {e}"
-                            )));
+                            self.notice =
+                                Some(Notice::error(format!("Could not launch updater: {e}")));
                         }
                     }
                 }
@@ -2601,9 +2689,7 @@ impl State {
                     self.update_installing = false;
                     self.update_progress = 0.0;
                     self.update_error = Some(err.clone());
-                    self.notice = Some(Notice::error(format!(
-                        "Update download failed: {err}"
-                    )));
+                    self.notice = Some(Notice::error(format!("Update download failed: {err}")));
                 }
             }
         }
@@ -2775,7 +2861,7 @@ mod tests {
     #[test]
     fn password_and_delay_validation_rules() {
         let pw = random_password();
-        assert_eq!(pw.len(), 8);
+        assert_eq!(pw.len(), 16);
         assert!(pw.chars().all(|c| matches!(c, '0'..='9' | 'A'..='F')));
 
         let mut s = State::new_with_db(None);
@@ -2804,7 +2890,10 @@ mod tests {
     fn license_and_wall_scaling_rules() {
         assert_eq!(LicenseType::Free.label_for(OsType::Windows), "FREE");
         assert_eq!(LicenseType::Free.label_for(OsType::Unknown), "FREE");
-        assert_eq!(LicenseType::Free.label_for(OsType::Android), "NON-COMMERCIAL");
+        assert_eq!(
+            LicenseType::Free.label_for(OsType::Android),
+            "NON-COMMERCIAL"
+        );
         assert_eq!(
             LicenseType::BusinessAndroid.label_for(OsType::Android),
             "COMMERCIAL"

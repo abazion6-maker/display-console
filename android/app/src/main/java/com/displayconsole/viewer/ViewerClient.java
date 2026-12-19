@@ -43,7 +43,7 @@ public final class ViewerClient {
     public static final int TCP_PORT = 29452;
     public static final int DISCOVERY_PORT = 29453;
     public static final String PROTOCOL = "display-console-1";
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.1.1";
     public static final String DEFAULT_UPDATE_URL =
             "https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt";
     public static final String RELEASES_BASE_URL =
@@ -57,7 +57,8 @@ public final class ViewerClient {
 
     public interface Listener {
         void onStage(String stage, String message);
-        void onSession(int fps, boolean binaryMode, boolean audioEnabled, int audioRate, int audioChannels, String latencyProfile);
+        void onSession(int fps, boolean binaryMode, boolean audioEnabled, int audioRate, int audioChannels,
+                       String latencyProfile, boolean encrypted, String sas, HkmCrypto.AudioCipher audioCipher);
         void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived, double rttMs);
         void onError(String message);
         void onClosed(String reason);
@@ -66,13 +67,21 @@ public final class ViewerClient {
     public static final class UpdateInfo {
         public final String version;
         public final String apkUrl;
+        public final String apkSha256;
         public final String releaseUrl;
 
-        public UpdateInfo(String version, String apkUrl, String releaseUrl) {
+        public UpdateInfo(String version, String apkUrl, String apkSha256, String releaseUrl) {
             this.version = version;
             this.apkUrl = apkUrl;
+            this.apkSha256 = apkSha256;
             this.releaseUrl = releaseUrl;
         }
+    }
+
+    private static final class ApkAsset {
+        final String url;
+        final String sha256;
+        ApkAsset(String url, String sha256) { this.url = url; this.sha256 = sha256; }
     }
 
     public interface DownloadProgress {
@@ -108,6 +117,7 @@ public final class ViewerClient {
     private volatile boolean binaryActive;
     private volatile Socket socket;
     private volatile DataOutputStream binOut;
+    private volatile HkmCrypto.StreamCipher txCipher;
     private Thread thread;
 
     /** Discover HKM DISPLAY CONSOLE hosts via UDP broadcast announcements. */
@@ -215,17 +225,25 @@ public final class ViewerClient {
 
     /** Check GitHub version manifest (and tag API if needed) for a newer APK release. */
     public static UpdateInfo checkForUpdate(String versionUrl, String localVersion) throws IOException {
+        if (versionUrl == null || !versionUrl.startsWith("https://")) {
+            throw new IOException("Update metadata requires an HTTPS URL.");
+        }
         String body = httpGetString(versionUrl, 8000);
         String trimmed = body.trim();
         if (trimmed.isEmpty()) return null;
         String ver;
         String apkUrl = null;
+        String apkSha256 = null;
         String releaseUrl = null;
         if (trimmed.startsWith("{")) {
             Map<String, Object> obj = Json.parseObject(trimmed);
             ver = Json.str(obj, "tag_name", Json.str(obj, "version", "")).replaceFirst("^[vV]", "");
             releaseUrl = Json.str(obj, "html_url", null);
-            apkUrl = findApkUrlInJson(trimmed);
+            ApkAsset asset = findApkAssetInJson(trimmed);
+            if (asset != null) {
+                apkUrl = asset.url;
+                apkSha256 = asset.sha256;
+            }
         } else {
             ver = trimmed.split("\\s+")[0].replaceFirst("^[vV]", "");
         }
@@ -236,29 +254,67 @@ public final class ViewerClient {
         if (apkUrl == null && versionUrl.contains("githubusercontent.com")) {
             try {
                 String apiBody = httpGetString(RELEASES_API_TAGS_URL + "/v" + ver, 6000);
-                String found = findApkUrlInJson(apiBody);
-                if (found != null) apkUrl = found;
+                ApkAsset found = findApkAssetInJson(apiBody);
+                if (found != null) {
+                    apkUrl = found.url;
+                    apkSha256 = found.sha256;
+                }
             } catch (IOException ignored) { }
         }
         if (apkUrl == null || apkUrl.isEmpty()) {
             apkUrl = RELEASES_BASE_URL + "/download/v" + ver + "/DisplayViewer-" + ver + ".apk";
         }
-        return new UpdateInfo(ver, apkUrl, releaseUrl);
+        if (apkSha256 == null) {
+            throw new IOException("Release metadata has no SHA-256 digest; APK auto-update is blocked.");
+        }
+        return new UpdateInfo(ver, apkUrl, apkSha256, releaseUrl);
     }
 
-    private static String findApkUrlInJson(String json) {
-        int idx = 0;
-        while ((idx = json.indexOf("browser_download_url", idx)) >= 0) {
-            int colon = json.indexOf(':', idx);
-            int q1 = json.indexOf('"', colon + 1);
-            int q2 = q1 >= 0 ? json.indexOf('"', q1 + 1) : -1;
-            if (q1 >= 0 && q2 > q1) {
-                String u = json.substring(q1 + 1, q2);
-                if (u.toLowerCase().endsWith(".apk")) return u;
+    private static ApkAsset findApkAssetInJson(String json) {
+        int assetsAt = json.indexOf("\"assets\"");
+        int i = assetsAt < 0 ? -1 : json.indexOf('[', assetsAt);
+        if (i < 0) return null;
+        i++;
+        while (i < json.length()) {
+            char c = json.charAt(i);
+            if (Character.isWhitespace(c) || c == ',') { i++; continue; }
+            if (c == ']') return null;
+            if (c != '{') return null;
+            int end = jsonObjectEnd(json, i);
+            if (end < 0) return null;
+            Map<String, Object> asset = Json.parseObject(json.substring(i, end + 1));
+            String name = Json.str(asset, "name", "");
+            String url = Json.str(asset, "browser_download_url", "");
+            String digest = parseSha256Digest(Json.str(asset, "digest", ""));
+            if (name.toLowerCase().endsWith(".apk") && !url.isEmpty() && digest != null) {
+                return new ApkAsset(url, digest);
             }
-            idx += 20;
+            i = end + 1;
         }
         return null;
+    }
+
+    private static int jsonObjectEnd(String json, int start) {
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') inString = false;
+            } else if (c == '"') inString = true;
+            else if (c == '{') depth++;
+            else if (c == '}' && --depth == 0) return i;
+        }
+        return -1;
+    }
+
+    private static String parseSha256Digest(String digest) {
+        if (digest == null || !digest.startsWith("sha256:")) return null;
+        String hex = digest.substring(7).toLowerCase();
+        return hex.matches("[0-9a-f]{64}") ? hex : null;
     }
 
     private static String httpGetString(String urlStr, int timeoutMs) throws IOException {
@@ -270,6 +326,9 @@ public final class ViewerClient {
         try {
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            if (!"https".equalsIgnoreCase(conn.getURL().getProtocol())) {
+                throw new IOException("Update metadata redirected to a non-HTTPS URL.");
+            }
             InputStream in = conn.getInputStream();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
@@ -281,8 +340,14 @@ public final class ViewerClient {
         }
     }
 
-    /** Stream an APK file to {@code dest} and verify ZIP/APK magic bytes ({@code PK\x03\x04}). */
-    public static long downloadApk(String urlStr, File dest, DownloadProgress progress) throws IOException {
+    /** Stream an APK and verify both its ZIP header and the release SHA-256 digest. */
+    public static long downloadApk(String urlStr, File dest, String expectedSha256,
+                                   DownloadProgress progress) throws IOException {
+        if (urlStr == null || !urlStr.startsWith("https://")) {
+            throw new IOException("APK updates require an HTTPS download URL.");
+        }
+        String expected = parseSha256Digest("sha256:" + (expectedSha256 == null ? "" : expectedSha256));
+        if (expected == null) throw new IOException("Release has no valid SHA-256 APK digest.");
         File parent = dest.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -293,35 +358,52 @@ public final class ViewerClient {
         try {
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            if (!"https".equalsIgnoreCase(conn.getURL().getProtocol())) {
+                throw new IOException("APK download redirected to a non-HTTPS URL.");
+            }
             long total = conn.getContentLengthLong();
             byte[] buf = new byte[16384];
             byte[] magic = new byte[4];
+            MessageDigest digest;
+            try { digest = MessageDigest.getInstance("SHA-256"); }
+            catch (Exception e) { throw new IOException("SHA-256 is unavailable.", e); }
             int magicLen = 0;
             long downloaded = 0;
-            InputStream in = conn.getInputStream();
-            FileOutputStream out = new FileOutputStream(dest);
+            File partial = new File(dest.getParentFile(), dest.getName() + "." + java.util.UUID.randomUUID() + ".part");
             try {
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    if (magicLen < 4) {
-                        int cp = Math.min(4 - magicLen, n);
-                        System.arraycopy(buf, 0, magic, magicLen, cp);
-                        magicLen += cp;
+                try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(partial)) {
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (magicLen < 4) {
+                            int cp = Math.min(4 - magicLen, n);
+                            System.arraycopy(buf, 0, magic, magicLen, cp);
+                            magicLen += cp;
+                        }
+                        out.write(buf, 0, n);
+                        digest.update(buf, 0, n);
+                        downloaded += n;
+                        if (progress != null) progress.onProgress(downloaded, total);
                     }
-                    out.write(buf, 0, n);
-                    downloaded += n;
-                    if (progress != null) progress.onProgress(downloaded, total);
+                    out.flush();
                 }
-                out.flush();
+                if (downloaded < 4 || magic[0] != 'P' || magic[1] != 'K' || magic[2] != 0x03 || magic[3] != 0x04) {
+                    throw new IOException("Downloaded file is not a valid APK.");
+                }
+                StringBuilder actual = new StringBuilder(64);
+                for (byte b : digest.digest()) actual.append(String.format(java.util.Locale.ROOT, "%02x", b & 0xFF));
+                if (!expected.equals(actual.toString())) {
+                    throw new IOException("Downloaded APK SHA-256 does not match release metadata.");
+                }
+                if (dest.exists() && !dest.delete()) {
+                    throw new IOException("Could not replace the cached APK.");
+                }
+                if (!partial.renameTo(dest)) {
+                    throw new IOException("Could not finalize the verified APK download.");
+                }
+                return downloaded;
             } finally {
-                out.close();
-                in.close();
+                if (partial.exists()) partial.delete();
             }
-            if (downloaded < 4 || magic[0] != 'P' || magic[1] != 'K' || magic[2] != 0x03 || magic[3] != 0x04) {
-                dest.delete();
-                throw new IOException("Downloaded file is not a valid APK.");
-            }
-            return downloaded;
         } finally {
             conn.disconnect();
         }
@@ -392,13 +474,15 @@ public final class ViewerClient {
 
     public void sendAudioToggle(final boolean enabled) {
         final DataOutputStream out = binOut;
+        final HkmCrypto.StreamCipher tx = txCipher;
         if (out == null) return;
         final String json = Json.obj("type", "set_audio", "enabled", enabled);
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     synchronized (out) {
-                        if (binaryActive) writeBinaryJson(out, json);
+                        if (tx != null) tx.writeRecord(out, FRAME_TAG_JSON, json.getBytes(StandardCharsets.UTF_8));
+                        else if (binaryActive) writeBinaryJson(out, json);
                         else {
                             byte[] b = (json + "\n").getBytes(StandardCharsets.UTF_8);
                             out.write(b);
@@ -414,13 +498,15 @@ public final class ViewerClient {
 
     public void sendLatencyProfile(final String profileCode) {
         final DataOutputStream out = binOut;
+        final HkmCrypto.StreamCipher tx = txCipher;
         if (out == null) return;
         final String json = Json.obj("type", "set_latency_profile", "profile", profileCode);
         Thread t = new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     synchronized (out) {
-                        if (binaryActive) writeBinaryJson(out, json);
+                        if (tx != null) tx.writeRecord(out, FRAME_TAG_JSON, json.getBytes(StandardCharsets.UTF_8));
+                        else if (binaryActive) writeBinaryJson(out, json);
                         else {
                             byte[] b = (json + "\n").getBytes(StandardCharsets.UTF_8);
                             out.write(b);
@@ -446,6 +532,7 @@ public final class ViewerClient {
 
     private void closeQuietly() {
         binOut = null;
+        txCipher = null;
         Socket s = socket;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
@@ -476,6 +563,8 @@ public final class ViewerClient {
 
             listener.onStage("waiting_challenge", "Reached " + host + ":" + port + ". Waiting for HKM DISPLAY CONSOLE...");
             String clientId = randomClientId();
+            HkmCrypto kp = HkmCrypto.generate();
+            String clientNonce = HkmCrypto.randomNonceHex();
             String hello = Json.obj(
                     "type", "hello",
                     "protocol", PROTOCOL,
@@ -484,7 +573,10 @@ public final class ViewerClient {
                     "os", "android",
                     "version", VERSION,
                     "binary_frames", true,
-                    "audio_port", audioPort);
+                    "audio_port", audioPort,
+                    "e2ee", true,
+                    "client_pub", kp.publicB64,
+                    "client_nonce", clientNonce);
             sendLineBytes(out, hello);
 
             String chLine = readLineUtf8(rawIn);
@@ -505,16 +597,28 @@ public final class ViewerClient {
             String salt = Json.str(challenge, "salt", "");
             String serverName = Json.str(challenge, "server_name", host);
             String serverVersion = Json.str(challenge, "server_version", "-");
+            boolean chE2ee = Json.bool(challenge, "e2ee", false);
+            String serverPub = Json.str(challenge, "server_pub", "");
+            if (!chE2ee || serverPub.isEmpty()) {
+                listener.onError("Console does not support ECDH P-256 + AES-256-GCM encryption; update HKM DISPLAY CONSOLE.");
+                return;
+            }
 
-            listener.onStage("waiting_auth", "Found " + serverName + " (v" + serverVersion + "). Signing in...");
-            sendLineBytes(out, Json.obj("type", "auth", "proof", proof(salt, password)));
+            HkmCrypto.SessionCrypto crypto = kp.deriveClientSession(salt, clientNonce, kp.publicB64, serverPub);
+            txCipher = crypto.tx;
+            DataInputStream din = new DataInputStream(rawIn);
 
-            String authLine = readLineUtf8(rawIn);
-            Map<String, Object> auth = authLine == null ? null : Json.parseObject(authLine.trim());
-            if (auth == null) {
+            listener.onStage("waiting_auth", "Encrypted link established (SAS " + crypto.sas + "). Signing into " + serverName + " (v" + serverVersion + ")...");
+            String boundProof = HkmCrypto.channelBoundProof(salt, password, serverPub, kp.publicB64);
+            byte[] authBytes = Json.obj("type", "auth", "proof", boundProof).getBytes(StandardCharsets.UTF_8);
+            synchronized (out) { crypto.tx.writeRecord(out, FRAME_TAG_JSON, authBytes); }
+
+            HkmCrypto.Record authRec = crypto.rx.readRecord(din, 65536 + 64);
+            if (authRec == null) {
                 if (!stopped) listener.onError("The console closed the connection during sign-in.");
                 return;
             }
+            Map<String, Object> auth = Json.parseObject(new String(authRec.payload, StandardCharsets.UTF_8).trim());
             String authType = Json.str(auth, "type", "");
             if ("auth_result".equals(authType)) {
                 if (!Json.bool(auth, "ok", false)) {
@@ -529,22 +633,26 @@ public final class ViewerClient {
                 return;
             }
 
-            String sessLine = readLineUtf8(rawIn);
-            Map<String, Object> session = sessLine == null ? null : Json.parseObject(sessLine.trim());
-            int fps = 60;
-            boolean useBinary = false;
+            HkmCrypto.Record sessRec = crypto.rx.readRecord(din, 65536 + 64);
+            Map<String, Object> session = sessRec == null ? null : Json.parseObject(new String(sessRec.payload, StandardCharsets.UTF_8).trim());
+            int fps = 30;
+            boolean useBinary = true;
             boolean audioEnabled = false;
             int audioRate = 48000;
             int audioChannels = 2;
             String latencyProfile = "ultra_low";
+            boolean encrypted = true;
+            String sas = crypto.sas;
             if (session != null) {
                 if ("session".equals(Json.str(session, "type", ""))) {
-                    fps = (int) Json.num(session, "fps", 60);
-                    useBinary = Json.bool(session, "binary_frames", false);
+                    fps = (int) Json.num(session, "fps", 30);
+                    useBinary = Json.bool(session, "binary_frames", true);
                     audioEnabled = Json.bool(session, "audio_enabled", false);
                     audioRate = (int) Json.num(session, "audio_rate", 48000);
                     audioChannels = (int) Json.num(session, "audio_channels", 2);
                     latencyProfile = Json.str(session, "latency_profile", "ultra_low");
+                    encrypted = Json.bool(session, "encrypted", true);
+                    sas = Json.str(session, "sas", crypto.sas);
                 } else if ("error".equals(Json.str(session, "type", ""))) {
                     listener.onError(Json.str(session, "message", "The console could not start a session."));
                     return;
@@ -552,131 +660,65 @@ public final class ViewerClient {
             }
             if (fps <= 0) fps = 30;
             binaryActive = useBinary;
-            listener.onSession(fps, useBinary, audioEnabled, audioRate, audioChannels, latencyProfile);
-            listener.onStage("session", "Connected to " + serverName + " (v" + serverVersion
-                    + ") at up to " + fps + " fps. Waiting for first frame...");
+            listener.onSession(fps, useBinary, audioEnabled, audioRate, audioChannels, latencyProfile, encrypted, sas, crypto.audio);
+            listener.onStage("session", "Encrypted session (SAS " + sas + ") ready with " + serverName + " (v" + serverVersion
+                    + ") at up to " + fps + " fps.");
 
             long frames = 0;
             long bytes = 0;
             long lastSeq = -1;
             long lastFrameAt = 0;
 
-            if (useBinary) {
-                DataInputStream din = new DataInputStream(rawIn);
-                while (!stopped) {
-                    int tag;
-                    int len;
-                    try {
-                        tag = din.readUnsignedByte();
-                        len = din.readInt();
-                    } catch (SocketTimeoutException te) {
-                        continue;
-                    } catch (EOFException eof) {
-                        if (!stopped) listener.onClosed("Disconnected by HKM DISPLAY CONSOLE.");
-                        return;
-                    } catch (IOException io) {
-                        if (!stopped) listener.onError("Connection lost: " + io.getMessage());
-                        return;
-                    }
-                    if (len < 0 || len > 32 * 1024 * 1024) {
-                        listener.onError("Invalid binary packet length: " + len);
-                        return;
-                    }
-                    if (tag == FRAME_TAG_VIDEO) {
-                        if (len < 12) continue;
-                        long seq = din.readLong();
-                        long rttX100 = din.readInt() & 0xFFFFFFFFL;
-                        byte[] jpeg = new byte[len - 12];
-                        din.readFully(jpeg);
-                        if (seq < lastSeq) continue;
-                        lastSeq = seq;
-                        frames++;
-                        bytes += jpeg.length;
-                        double rttMs = rttX100 / 100.0;
-                        long now = System.currentTimeMillis();
-                        if (rttMs <= 0.0 && lastFrameAt > 0) rttMs = Math.max(0L, now - lastFrameAt);
-                        lastFrameAt = now;
-                        listener.onFrame(jpeg, seq, fps, frames, bytes, rttMs);
-                        String ack = Json.obj(
-                                "type", "stats",
-                                "client_id", clientId,
-                                "frames_received", frames,
-                                "bytes_received", bytes,
-                                "latency_ms", rttMs,
-                                "ack_seq", seq);
-                        synchronized (out) { writeBinaryJson(out, ack); }
-                    } else if (tag == FRAME_TAG_JSON) {
-                        byte[] buf = new byte[len];
-                        din.readFully(buf);
-                        Map<String, Object> msg = Json.parseObject(new String(buf, StandardCharsets.UTF_8));
-                        String mt = Json.str(msg, "type", "");
-                        if ("session".equals(mt)) {
-                            fps = Math.max(1, (int) Json.num(msg, "fps", fps));
-                            audioEnabled = Json.bool(msg, "audio_enabled", audioEnabled);
-                            latencyProfile = Json.str(msg, "latency_profile", latencyProfile);
-                            listener.onSession(fps, true, audioEnabled,
-                                    (int) Json.num(msg, "audio_rate", audioRate),
-                                    (int) Json.num(msg, "audio_channels", audioChannels),
-                                    latencyProfile);
-                        } else if ("bye".equals(mt)) {
-                            if (!stopped) listener.onClosed(Json.str(msg, "reason", "Disconnected by HKM DISPLAY CONSOLE."));
-                            return;
-                        } else if ("error".equals(mt)) {
-                            if (!stopped) listener.onError(Json.str(msg, "message", "The console reported an error."));
-                            return;
-                        }
-                    } else {
-                        byte[] skip = new byte[len];
-                        din.readFully(skip);
-                    }
+            while (!stopped) {
+                HkmCrypto.Record rec;
+                try {
+                    rec = crypto.rx.readRecord(din, 32 * 1024 * 1024 + 64);
+                } catch (SocketTimeoutException te) {
+                    continue;
+                } catch (IOException io) {
+                    if (!stopped) listener.onError("Connection lost: " + io.getMessage());
+                    return;
                 }
-                if (stopped) {
-                    try {
-                        synchronized (out) { writeBinaryJson(out, Json.obj("type", "bye", "reason", "viewer closed")); }
-                    } catch (IOException ignored) { }
+                if (rec == null) {
+                    if (!stopped) listener.onClosed("Disconnected by HKM DISPLAY CONSOLE.");
+                    return;
                 }
-            } else {
-                BufferedReader reader = new BufferedReader(new InputStreamReader(rawIn, StandardCharsets.UTF_8), 65536);
-                while (!stopped) {
-                    String line;
-                    try {
-                        line = reader.readLine();
-                    } catch (SocketTimeoutException te) {
-                        continue;
-                    } catch (IOException io) {
-                        if (!stopped) listener.onError("Connection lost: " + io.getMessage());
-                        return;
-                    }
-                    if (line == null) {
-                        if (!stopped) listener.onClosed("Disconnected by HKM DISPLAY CONSOLE.");
-                        return;
-                    }
-                    String trimmed = line.trim();
-                    if (trimmed.isEmpty() || trimmed.charAt(0) != '{') continue;
-                    Map<String, Object> msg = Json.parseObject(trimmed);
+                if (rec.innerTag == FRAME_TAG_VIDEO) {
+                    byte[] p = rec.payload;
+                    if (p.length < 12) continue;
+                    long seq = java.nio.ByteBuffer.wrap(p, 0, 8).getLong();
+                    long rttX100 = java.nio.ByteBuffer.wrap(p, 8, 4).getInt() & 0xFFFFFFFFL;
+                    byte[] jpeg = java.util.Arrays.copyOfRange(p, 12, p.length);
+                    if (seq < lastSeq) continue;
+                    lastSeq = seq;
+                    frames++;
+                    bytes += jpeg.length;
+                    double rttMs = rttX100 / 100.0;
+                    long now = System.currentTimeMillis();
+                    if (rttMs <= 0.0 && lastFrameAt > 0) rttMs = Math.max(0L, now - lastFrameAt);
+                    lastFrameAt = now;
+                    listener.onFrame(jpeg, seq, fps, frames, bytes, rttMs);
+                    byte[] ack = Json.obj(
+                            "type", "stats",
+                            "client_id", clientId,
+                            "frames_received", frames,
+                            "bytes_received", bytes,
+                            "latency_ms", rttMs,
+                            "ack_seq", seq).getBytes(StandardCharsets.UTF_8);
+                    synchronized (out) { crypto.tx.writeRecord(out, FRAME_TAG_JSON, ack); }
+                } else if (rec.innerTag == FRAME_TAG_JSON) {
+                    Map<String, Object> msg = Json.parseObject(new String(rec.payload, StandardCharsets.UTF_8));
                     String mt = Json.str(msg, "type", "");
-                    if ("frame".equals(mt)) {
-                        long seq = Json.num(msg, "seq", 0);
-                        if (seq < lastSeq) continue;
-                        lastSeq = seq;
-                        String b64 = Json.str(msg, "jpeg_b64", "");
-                        if (b64.isEmpty()) continue;
-                        byte[] jpeg = Base64Codec.decode(b64);
-                        if (jpeg.length == 0) continue;
-                        frames++;
-                        bytes += jpeg.length;
-                        double rttMs = Json.dbl(msg, "rtt_ms", 0.0);
-                        long now = System.currentTimeMillis();
-                        if (rttMs <= 0.0 && lastFrameAt > 0) rttMs = Math.max(0L, now - lastFrameAt);
-                        lastFrameAt = now;
-                        listener.onFrame(jpeg, seq, fps, frames, bytes, rttMs);
-                        sendLineBytes(out, Json.obj(
-                                "type", "stats",
-                                "client_id", clientId,
-                                "frames_received", frames,
-                                "bytes_received", bytes,
-                                "latency_ms", rttMs,
-                                "ack_seq", seq));
+                    if ("session".equals(mt)) {
+                        fps = Math.max(1, (int) Json.num(msg, "fps", fps));
+                        audioEnabled = Json.bool(msg, "audio_enabled", audioEnabled);
+                        latencyProfile = Json.str(msg, "latency_profile", latencyProfile);
+                        encrypted = Json.bool(msg, "encrypted", encrypted);
+                        sas = Json.str(msg, "sas", sas);
+                        listener.onSession(fps, true, audioEnabled,
+                                (int) Json.num(msg, "audio_rate", audioRate),
+                                (int) Json.num(msg, "audio_channels", audioChannels),
+                                latencyProfile, encrypted, sas, crypto.audio);
                     } else if ("bye".equals(mt)) {
                         if (!stopped) listener.onClosed(Json.str(msg, "reason", "Disconnected by HKM DISPLAY CONSOLE."));
                         return;
@@ -685,6 +727,12 @@ public final class ViewerClient {
                         return;
                     }
                 }
+            }
+            if (stopped) {
+                try {
+                    byte[] bye = Json.obj("type", "bye", "reason", "viewer closed").getBytes(StandardCharsets.UTF_8);
+                    synchronized (out) { crypto.tx.writeRecord(out, FRAME_TAG_JSON, bye); }
+                } catch (IOException ignored) { }
             }
         } catch (Exception e) {
             if (!stopped) listener.onError("Connection error: " + (e.getMessage() == null ? e.toString() : e.getMessage()));

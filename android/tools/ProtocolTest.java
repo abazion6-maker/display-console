@@ -114,6 +114,7 @@ public final class ProtocolTest {
         final AtomicReference<byte[]> firstJpeg = new AtomicReference<>();
         final AtomicReference<String> stageLog = new AtomicReference<>("");
         final AtomicReference<Boolean> gotBinary = new AtomicReference<>(Boolean.FALSE);
+        final AtomicReference<Boolean> gotEnc = new AtomicReference<>(Boolean.FALSE);
         final long startedAt = System.currentTimeMillis();
         ViewerClient client = new ViewerClient();
         client.start(host, port, password, "JVM Protocol Test", 0, new ViewerClient.Listener() {
@@ -121,9 +122,11 @@ public final class ProtocolTest {
                 stageLog.set(stageLog.get() + "[" + stage + "] " + message + "\n");
                 System.out.println("  stage " + stage + " (+" + (System.currentTimeMillis() - startedAt) + "ms): " + message);
             }
-            @Override public void onSession(int fps, boolean binaryMode, boolean audioEnabled, int audioRate, int audioChannels, String profile) {
+            @Override public void onSession(int fps, boolean binaryMode, boolean audioEnabled, int audioRate, int audioChannels,
+                                            String profile, boolean encrypted, String sas, com.displayconsole.viewer.HkmCrypto.AudioCipher audioCipher) {
                 gotBinary.set(binaryMode);
-                System.out.println("  session fps=" + fps + " binary=" + binaryMode + " audio=" + audioEnabled + " rate=" + audioRate + " ch=" + audioChannels + " profile=" + profile);
+                gotEnc.set(encrypted);
+                System.out.println("  session fps=" + fps + " binary=" + binaryMode + " encrypted=" + encrypted + " sas=" + sas + " audio=" + audioEnabled + " profile=" + profile);
             }
             @Override public void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived, double rttMs) {
                 if (firstJpeg.get() == null) firstJpeg.set(jpeg);
@@ -139,6 +142,7 @@ public final class ProtocolTest {
         check(finished, "live: handshake and " + wantFrames + " frame(s) within 45s");
         check(error.get() == null, "live: no error (" + error.get() + ")");
         check(gotBinary.get(), "live: binary video framing negotiated");
+        check(gotEnc.get(), "live: ECDH P-256 + AES-256-GCM encryption negotiated");
         check(frames.get() >= wantFrames, "live: received " + frames.get() + " frame(s)");
         byte[] jpeg = firstJpeg.get();
         check(jpeg != null && jpeg.length > 1000 && (jpeg[0] & 0xFF) == 0xFF && (jpeg[1] & 0xFF) == 0xD8,
@@ -153,7 +157,8 @@ public final class ProtocolTest {
         ViewerClient client = new ViewerClient();
         client.start(host, port, "WRONG999", "JVM Protocol Test", 0, new ViewerClient.Listener() {
             @Override public void onStage(String stage, String message) { }
-            @Override public void onSession(int fps, boolean binaryMode, boolean audioEnabled, int audioRate, int audioChannels, String profile) { }
+            @Override public void onSession(int fps, boolean binaryMode, boolean audioEnabled, int audioRate, int audioChannels,
+                                            String profile, boolean encrypted, String sas, com.displayconsole.viewer.HkmCrypto.AudioCipher audioCipher) { }
             @Override public void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived, double rttMs) { }
             @Override public void onError(String message) { error.set(message); done.countDown(); }
             @Override public void onClosed(String reason) { error.set("closed: " + reason); done.countDown(); }

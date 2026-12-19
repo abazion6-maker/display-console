@@ -20,7 +20,7 @@ Native Windows Indirect Display Driver (**Option 2**) that adds 1 to 4 virtual e
 - Windows Driver Kit `10.0.26100.0` (either installed system-wide or via `Microsoft.Windows.WDK.x64` NuGet package passed with `-WdkRoot`)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File app\driver\scripts\build_driver.ps1 -WdkRoot "C:\path\to\wdk\c"
+powershell -ExecutionPolicy Bypass -File driver\scripts\build_driver.ps1 -WdkRoot "C:\path\to\wdk\c"
 ```
 
 ## Installing (Test-Signed Development Driver)
@@ -34,7 +34,7 @@ Because public production signing requires an EV code-signing certificate and Mi
    Reboot Windows after enabling Test Signing.
 2. Run the installer (or click **Install / Apply** inside **HKM DISPLAY CONSOLE -> Dashboard & Control -> Virtual Display Driver**):
    ```powershell
-   powershell -ExecutionPolicy Bypass -File app\driver\scripts\install_driver.ps1 -MonitorCount 1 -Width 1920 -Height 1080 -Refresh 60
+   powershell -ExecutionPolicy Bypass -File driver\scripts\install_driver.ps1 -MonitorCount 1 -Width 1920 -Height 1080 -Refresh 60
    ```
 3. Open **Windows Settings -> System -> Display** and confirm **HKM Display 1** appears as an extended monitor.
 4. Click **Refresh** in **HKM DISPLAY CONSOLE**'s **Live Screen & Viewer Preview** panel and assign the virtual screen to any connected **Display Viewer**.
@@ -42,7 +42,7 @@ Because public production signing requires an EV code-signing certificate and Mi
 ## Uninstalling
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File app\driver\scripts\uninstall_driver.ps1
+powershell -ExecutionPolicy Bypass -File driver\scripts\uninstall_driver.ps1
 ```
 
 ## Registry Configuration

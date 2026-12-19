@@ -4,8 +4,13 @@
 param(
     [string]$Sdk = "",
     [string]$OutDir = "",
-    [string]$Version = "1.1.0",
-    [int]$VersionCode = 6
+    [string]$Version = "1.1.1",
+    [int]$VersionCode = 7,
+    [string]$Keystore = $env:HKM_ANDROID_KEYSTORE,
+    [string]$KeyAlias = $env:HKM_ANDROID_KEY_ALIAS,
+    [string]$StorePasswordFile = $env:HKM_ANDROID_STORE_PASSWORD_FILE,
+    [string]$KeyPasswordFile = $env:HKM_ANDROID_KEY_PASSWORD_FILE,
+    [switch]$AllowUnsigned
 )
 
 $ErrorActionPreference = "Stop"
@@ -80,21 +85,29 @@ if ($LASTEXITCODE -ne 0) { throw "jar update failed" }
 & $zipalign -f 4 (Join-Path $build "base.apk") (Join-Path $build "aligned.apk")
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
-$ksDir = Join-Path $root "keystore"
-$ks = Join-Path $ksDir "display-viewer.jks"
-if (-not (Test-Path $ks)) {
-    Write-Host "==> Creating signing key (keystore/display-viewer.jks, password: displayviewer)"
-    New-Item -ItemType Directory -Force -Path $ksDir | Out-Null
-    & keytool -genkeypair -keystore $ks -storetype PKCS12 -alias displayviewer -keyalg RSA -keysize 2048 -validity 10000 -storepass displayviewer -keypass displayviewer -dname "CN=HKM Display Viewer, OU=HKM Display Console, O=HKM Display Console, C=US" -noprompt
-    if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
-}
-
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $apk = Join-Path $OutDir "DisplayViewer-$Version.apk"
-& $apksigner sign --ks $ks --ks-key-alias displayviewer --ks-pass pass:displayviewer --key-pass pass:displayviewer --out $apk (Join-Path $build "aligned.apk")
-if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
-& $apksigner verify --verbose --print-certs $apk
-if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
+if ($AllowUnsigned) {
+    $apk = Join-Path $OutDir "DisplayViewer-$Version-unsigned.apk"
+    Copy-Item -LiteralPath (Join-Path $build "aligned.apk") -Destination $apk -Force
+    Write-Warning "Unsigned APK created for build/CI checks only; Android cannot install it as an update."
+} else {
+    $repoRoot = (Resolve-Path (Join-Path $root "..")).Path.TrimEnd('\') + '\'
+    foreach ($secretPath in @($Keystore, $StorePasswordFile, $KeyPasswordFile)) {
+        if (-not $secretPath -or -not (Test-Path $secretPath)) {
+            throw "Provide a private signing key and password files outside the repository using HKM_ANDROID_KEYSTORE, HKM_ANDROID_KEY_ALIAS, HKM_ANDROID_STORE_PASSWORD_FILE, and HKM_ANDROID_KEY_PASSWORD_FILE."
+        }
+        $resolvedSecret = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $secretPath).Path)
+        if ($resolvedSecret.StartsWith($repoRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Signing keys and password files must be stored outside the repository."
+        }
+    }
+    if (-not $KeyAlias) { throw "Set HKM_ANDROID_KEY_ALIAS to the alias in the supplied private keystore." }
+    & $apksigner sign --ks $Keystore --ks-key-alias $KeyAlias --ks-pass "file:$StorePasswordFile" --key-pass "file:$KeyPasswordFile" --out $apk (Join-Path $build "aligned.apk")
+    if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
+    & $apksigner verify --verbose --print-certs $apk
+    if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
+}
 
 $size = (Get-Item $apk).Length
 Write-Host ("APK built: {0} ({1:N0} bytes)" -f $apk, $size)

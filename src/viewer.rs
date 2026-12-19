@@ -3,7 +3,7 @@
 
 use crate::audio::UdpAudioReceiver;
 use crate::backend;
-use crate::protocol::{BinaryPacket, LatencyProfile, Message, MonitorInfo};
+use crate::protocol::{LatencyProfile, Message, MonitorInfo};
 use eframe::egui;
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Margin, RichText, Sense, Stroke};
 use std::io::{BufRead, BufReader, Write};
@@ -22,7 +22,11 @@ enum ViewerCmd {
 
 enum ViewerUpdateEvent {
     Checked(Result<Option<backend::UpdateInfo>, String>),
-    Progress { downloaded: u64, total: u64, label: String },
+    Progress {
+        downloaded: u64,
+        total: u64,
+        label: String,
+    },
     Ready(PathBuf),
     Error(String),
 }
@@ -64,7 +68,14 @@ struct StreamFrame {
 enum StreamEvent {
     Decoded(DecodedFrame),
     Stage(ConnState, String, u32),
-    SessionMeta(Option<u32>, Vec<MonitorInfo>, bool, LatencyProfile),
+    SessionMeta(
+        Option<u32>,
+        Vec<MonitorInfo>,
+        bool,
+        LatencyProfile,
+        bool,
+        String,
+    ),
     Failed(String),
     Finished(String),
 }
@@ -103,6 +114,8 @@ pub struct ViewerApp {
     audio_enabled: bool,
     audio_active_on_host: bool,
     latency_profile: LatencyProfile,
+    encrypted: bool,
+    sas: String,
     // auto-update
     update_url: String,
     update_rx: Option<Receiver<ViewerUpdateEvent>>,
@@ -167,9 +180,11 @@ impl ViewerApp {
             show_overlay: true,
             monitors: Vec::new(),
             active_monitor_id: None,
-            audio_enabled: true,
+            audio_enabled: false,
             audio_active_on_host: false,
             latency_profile: LatencyProfile::UltraLow,
+            encrypted: false,
+            sas: String::new(),
             update_url: std::env::var("HKM_UPDATE_URL")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
@@ -231,6 +246,10 @@ impl ViewerApp {
             self.update_error = Some("No viewer binary URL in release.".to_string());
             return;
         };
+        let Some(expected_sha256) = info.viewer_asset_sha256 else {
+            self.update_error = Some("Release metadata has no trusted viewer SHA-256 digest; automatic install is blocked.".to_string());
+            return;
+        };
         let version = info.version;
         self.update_downloading = true;
         self.update_progress = 0.0;
@@ -244,19 +263,25 @@ impl ViewerApp {
                 let dir = std::env::temp_dir().join("hkm-display-viewer-update");
                 let dest = dir.join(format!("display-viewer-{version}.exe"));
                 let tx_prog = tx.clone();
-                match backend::download_file_with_progress(&url, &dest, true, move |d, t| {
-                    let label = if t > 0 {
-                        let pct = (d as f64 / t as f64 * 100.0).min(100.0);
-                        format!("Downloading v{version} ({pct:.0}%)")
-                    } else {
-                        format!("Downloading v{version} ({:.1} MB)", d as f64 / 1_048_576.0)
-                    };
-                    let _ = tx_prog.send(ViewerUpdateEvent::Progress {
-                        downloaded: d,
-                        total: t,
-                        label,
-                    });
-                }) {
+                match backend::download_file_with_sha256(
+                    &url,
+                    &dest,
+                    true,
+                    &expected_sha256,
+                    move |d, t| {
+                        let label = if t > 0 {
+                            let pct = (d as f64 / t as f64 * 100.0).min(100.0);
+                            format!("Downloading v{version} ({pct:.0}%)")
+                        } else {
+                            format!("Downloading v{version} ({:.1} MB)", d as f64 / 1_048_576.0)
+                        };
+                        let _ = tx_prog.send(ViewerUpdateEvent::Progress {
+                            downloaded: d,
+                            total: t,
+                            label,
+                        });
+                    },
+                ) {
                     Ok(_) => {
                         let _ = tx.send(ViewerUpdateEvent::Ready(dest));
                     }
@@ -340,7 +365,10 @@ impl ViewerApp {
         self.last_scan = Instant::now();
         if !matches!(
             self.state,
-            ConnState::Connecting | ConnState::WaitingChallenge | ConnState::WaitingAuth | ConnState::Streaming
+            ConnState::Connecting
+                | ConnState::WaitingChallenge
+                | ConnState::WaitingAuth
+                | ConnState::Streaming
         ) {
             self.status = "Scanning the local network for HKM DISPLAY CONSOLE...".to_string();
         }
@@ -365,7 +393,10 @@ impl ViewerApp {
             self.scan_rx = None;
             if !matches!(
                 self.state,
-                ConnState::Connecting | ConnState::WaitingChallenge | ConnState::WaitingAuth | ConnState::Streaming
+                ConnState::Connecting
+                    | ConnState::WaitingChallenge
+                    | ConnState::WaitingAuth
+                    | ConnState::Streaming
             ) {
                 if self.servers.is_empty() {
                     self.status =
@@ -445,8 +476,7 @@ impl ViewerApp {
             host: text.clone(),
             version: "-".to_string(),
         };
-        self.servers
-            .retain(|s| !(s.addr == addr && s.port == port));
+        self.servers.retain(|s| !(s.addr == addr && s.port == port));
         self.servers.push(server.clone());
         self.selected = Some(server);
         self.state = ConnState::Idle;
@@ -511,6 +541,8 @@ impl ViewerApp {
         self.texture = None;
         self.monitors.clear();
         self.active_monitor_id = None;
+        self.encrypted = false;
+        self.sas.clear();
         self.state = ConnState::Disconnected;
         self.status = "Disconnected.".to_string();
     }
@@ -547,7 +579,14 @@ impl ViewerApp {
                     }
                     self.last_frame_at = Some(now);
                     self.state = ConnState::Streaming;
-                    self.status = format!("Streaming · up to {} fps", self.fps);
+                    self.status = if self.encrypted {
+                        format!(
+                            "Streaming · AES-256-GCM · SAS {} · up to {} fps",
+                            self.sas, self.fps
+                        )
+                    } else {
+                        format!("Streaming · up to {} fps", self.fps)
+                    };
                 }
                 StreamEvent::Stage(stage, msg, fps) => {
                     if fps > 0 {
@@ -558,13 +597,17 @@ impl ViewerApp {
                     }
                     self.status = msg;
                 }
-                StreamEvent::SessionMeta(mid, mons, audio_on, profile) => {
+                StreamEvent::SessionMeta(mid, mons, audio_on, profile, encrypted, sas) => {
                     self.active_monitor_id = mid;
                     if !mons.is_empty() {
                         self.monitors = mons;
                     }
                     self.audio_active_on_host = audio_on;
                     self.latency_profile = profile;
+                    self.encrypted = encrypted;
+                    if !sas.is_empty() {
+                        self.sas = sas;
+                    }
                 }
                 StreamEvent::Failed(msg) => {
                     self.state = ConnState::Failed;
@@ -673,7 +716,9 @@ impl ViewerApp {
                         let streaming = self.state == ConnState::Streaming;
                         let busy = matches!(
                             self.state,
-                            ConnState::Connecting | ConnState::WaitingChallenge | ConnState::WaitingAuth
+                            ConnState::Connecting
+                                | ConnState::WaitingChallenge
+                                | ConnState::WaitingAuth
                         );
                         let (color, text) = if streaming {
                             (crate::theme::ACCENT_BRIGHT, "Streaming")
@@ -685,7 +730,12 @@ impl ViewerApp {
                             (crate::theme::TEXT_MUTED, "Idle")
                         };
                         Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 32))
+                            .fill(Color32::from_rgba_unmultiplied(
+                                color.r(),
+                                color.g(),
+                                color.b(),
+                                32,
+                            ))
                             .stroke(Stroke::new(1.0_f32, color))
                             .corner_radius(CornerRadius::same(14))
                             .inner_margin(Margin::symmetric(10, 5))
@@ -834,13 +884,24 @@ impl ViewerApp {
                                                 crate::theme::ACCENT_BRIGHT,
                                             );
                                             ui.label(
-                                                RichText::new(format!(
-                                                    "{}x{} · {} fps · {:.0} ms",
-                                                    self.frame_w,
-                                                    self.frame_h,
-                                                    self.fps,
-                                                    self.latency_ms
-                                                ))
+                                                RichText::new(if self.encrypted {
+                                                    format!(
+                                                        "{}x{} · {} fps · {:.0} ms · E2EE {}",
+                                                        self.frame_w,
+                                                        self.frame_h,
+                                                        self.fps,
+                                                        self.latency_ms,
+                                                        self.sas
+                                                    )
+                                                } else {
+                                                    format!(
+                                                        "{}x{} · {} fps · {:.0} ms",
+                                                        self.frame_w,
+                                                        self.frame_h,
+                                                        self.fps,
+                                                        self.latency_ms
+                                                    )
+                                                })
                                                 .size(11.5)
                                                 .color(crate::theme::TEXT_PRIMARY),
                                             );
@@ -863,7 +924,9 @@ impl ViewerApp {
                                             }
                                             ui.add_space(4.0);
                                             let next_prof = match self.latency_profile {
-                                                LatencyProfile::UltraLow => LatencyProfile::Balanced,
+                                                LatencyProfile::UltraLow => {
+                                                    LatencyProfile::Balanced
+                                                }
                                                 LatencyProfile::Balanced => LatencyProfile::Sharp,
                                                 LatencyProfile::Sharp => LatencyProfile::UltraLow,
                                             };
@@ -878,17 +941,27 @@ impl ViewerApp {
                                                 pick_profile = Some(next_prof);
                                             }
                                             let audio_lbl = if self.audio_enabled {
-                                                if self.audio_active_on_host { "Audio: ON" } else { "Audio: Wait" }
+                                                if self.audio_active_on_host {
+                                                    "Audio: ON"
+                                                } else {
+                                                    "Audio: Wait"
+                                                }
                                             } else {
                                                 "Audio: Muted"
                                             };
-                                            if crate::widgets::tab_button(ui, audio_lbl, self.audio_enabled)
-                                                .clicked()
+                                            if crate::widgets::tab_button(
+                                                ui,
+                                                audio_lbl,
+                                                self.audio_enabled,
+                                            )
+                                            .clicked()
                                             {
                                                 toggle_audio = Some(!self.audio_enabled);
                                             }
                                             ui.add_space(4.0);
-                                            if crate::widgets::danger_button(ui, "Disconnect").clicked() {
+                                            if crate::widgets::danger_button(ui, "Disconnect")
+                                                .clicked()
+                                            {
                                                 disconnect_now = true;
                                             }
                                         });
@@ -1101,10 +1174,10 @@ impl ViewerApp {
                             egui::TextEdit::singleline(&mut self.password)
                                 .desired_width(120.0)
                                 .font(egui::TextStyle::Monospace)
-                                .char_limit(8),
+                                .char_limit(16),
                         );
                         ui.label(
-                            RichText::new("8 hex chars from HKM DISPLAY CONSOLE")
+                            RichText::new("16 hex characters from HKM DISPLAY CONSOLE")
                                 .size(10.5)
                                 .color(crate::theme::TEXT_MUTED),
                         );
@@ -1152,10 +1225,13 @@ impl eframe::App for ViewerApp {
 
         if self.shot.is_some() {
             ctx.request_repaint();
-        } else if matches!(self.state, ConnState::Streaming) || self.scanning || self.update_downloading {
-            ctx.request_repaint_after(Duration::from_millis(16));
+        } else if matches!(self.state, ConnState::Streaming)
+            || self.scanning
+            || self.update_downloading
+        {
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 
@@ -1293,9 +1369,13 @@ fn run_stream(
         60,
     ));
 
-    let mut reader = BufReader::with_capacity(65536, stream.try_clone().map_err(|e| e.to_string())?);
+    let mut reader =
+        BufReader::with_capacity(65536, stream.try_clone().map_err(|e| e.to_string())?);
     let client_id = uuid::Uuid::new_v4().simple().to_string();
     let description = backend::hostname();
+    let kp = crate::crypto::EphemeralKeyPair::generate()?;
+    let client_pub_b64 = kp.public_b64.clone();
+    let client_nonce = crate::crypto::random_nonce_hex()?;
 
     let hello = Message::Hello {
         protocol: crate::protocol::PROTOCOL.to_string(),
@@ -1306,6 +1386,9 @@ fn run_stream(
         monitor_id: None,
         binary_frames: true,
         audio_port,
+        e2ee: true,
+        client_pub: Some(client_pub_b64.clone()),
+        client_nonce: Some(client_nonce.clone()),
     };
     stream
         .write_all(&crate::protocol::encode(&hello))
@@ -1318,32 +1401,57 @@ fn run_stream(
         .map_err(|e| format!("challenge: {e}"))?;
     let challenge =
         crate::protocol::decode(line.trim()).ok_or_else(|| "bad challenge".to_string())?;
-    let (salt, server_name, server_version) = match challenge {
+    let (salt, server_name, server_version, ch_e2ee, server_pub_opt) = match challenge {
         Message::Challenge {
             salt,
             server_name,
             server_version,
+            e2ee,
+            server_pub,
             ..
-        } => (salt, server_name, server_version),
+        } => (salt, server_name, server_version, e2ee, server_pub),
+        Message::Error { message } => return Err(message),
         _ => return Err("expected challenge".to_string()),
     };
+    if !ch_e2ee {
+        return Err("Console does not support ECDH P-256 + AES-256-GCM encryption; update HKM DISPLAY CONSOLE.".to_string());
+    }
+    let server_pub_b64 = server_pub_opt.ok_or_else(|| "console missing server_pub".to_string())?;
+    let mut crypto = kp.derive_session(
+        false,
+        &salt,
+        &client_nonce,
+        &client_pub_b64,
+        &server_pub_b64,
+    )?;
+    if let Some(a) = audio_rx.as_ref() {
+        a.set_cipher(Arc::new(crypto.audio));
+    }
+    let sas = crypto.sas.clone();
     let _ = tx.send(StreamEvent::Stage(
         ConnState::WaitingAuth,
-        format!("Found {server_name} (v{server_version}). Signing in..."),
+        format!("Encrypted link established (SAS {sas}). Signing into {server_name} (v{server_version})..."),
         60,
     ));
 
-    let proof = backend::proof(&salt, password);
-    stream
-        .write_all(&crate::protocol::encode(&Message::Auth { proof }))
+    let proof =
+        crate::crypto::channel_bound_proof(&salt, password, &server_pub_b64, &client_pub_b64);
+    let auth_bytes = serde_json::to_vec(&Message::Auth { proof }).map_err(|e| e.to_string())?;
+    crypto
+        .tx
+        .write_record(&mut stream, crate::protocol::FRAME_TAG_JSON, &auth_bytes)
         .map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
 
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("auth: {e}"))?;
-    let auth = crate::protocol::decode(line.trim()).ok_or_else(|| "bad auth".to_string())?;
+    let (auth_tag, auth_payload) = crypto
+        .rx
+        .read_record(&mut reader, crate::protocol::MAX_HANDSHAKE_LINE_BYTES + 64)
+        .map_err(|e| format!("auth: {e}"))?
+        .ok_or_else(|| "console closed during auth".to_string())?;
+    if auth_tag != crate::protocol::FRAME_TAG_JSON {
+        return Err("expected json auth_result".to_string());
+    }
+    let auth_text = std::str::from_utf8(&auth_payload).map_err(|e| e.to_string())?;
+    let auth = crate::protocol::decode(auth_text.trim()).ok_or_else(|| "bad auth".to_string())?;
     match auth {
         Message::AuthResult { ok: true, .. } => {}
         Message::AuthResult {
@@ -1351,13 +1459,18 @@ fn run_stream(
         } => return Err(format!("Authentication failed: {message}")),
         _ => return Err("expected auth result".to_string()),
     }
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("session: {e}"))?;
+    let (sess_tag, sess_payload) = crypto
+        .rx
+        .read_record(&mut reader, crate::protocol::MAX_HANDSHAKE_LINE_BYTES + 64)
+        .map_err(|e| format!("session: {e}"))?
+        .ok_or_else(|| "console closed before session".to_string())?;
+    if sess_tag != crate::protocol::FRAME_TAG_JSON {
+        return Err("expected json session".to_string());
+    }
+    let sess_text = std::str::from_utf8(&sess_payload).map_err(|e| e.to_string())?;
     let session =
-        crate::protocol::decode(line.trim()).ok_or_else(|| "bad session".to_string())?;
-    let (fps, binary_mode) = match session {
+        crate::protocol::decode(sess_text.trim()).ok_or_else(|| "bad session".to_string())?;
+    let (fps, _binary_mode) = match session {
         Message::Session {
             fps,
             monitor_id,
@@ -1365,17 +1478,26 @@ fn run_stream(
             binary_frames,
             audio_enabled,
             latency_profile,
+            encrypted,
+            sas: sess_sas,
             ..
         } => {
             let prof = LatencyProfile::from_code(&latency_profile);
-            let _ = tx.send(StreamEvent::SessionMeta(monitor_id, monitors, audio_enabled, prof));
+            let _ = tx.send(StreamEvent::SessionMeta(
+                monitor_id,
+                monitors,
+                audio_enabled,
+                prof,
+                encrypted,
+                sess_sas.unwrap_or_else(|| sas.clone()),
+            ));
             (fps.max(1), binary_frames)
         }
         _ => (30, false),
     };
     let _ = tx.send(StreamEvent::Stage(
         ConnState::Connecting,
-        format!("Connected to {server_name} (v{server_version}) at up to {fps} fps. Waiting for first frame..."),
+        format!("Encrypted session ready (SAS {sas}) with {server_name} (v{server_version}) at up to {fps} fps."),
         fps,
     ));
 
@@ -1425,12 +1547,11 @@ fn run_stream(
         })
         .ok();
 
-    let send_ctrl = |s: &mut TcpStream, msg: &Message| {
-        if binary_mode {
-            let _ = crate::protocol::write_binary_json(s, msg);
-        } else {
-            let _ = s.write_all(&crate::protocol::encode(msg));
-            let _ = s.flush();
+    let mut tx_cipher = crypto.tx;
+    let mut rx_cipher = crypto.rx;
+    let send_ctrl = |tx_c: &mut crate::crypto::StreamCipher, s: &mut TcpStream, msg: &Message| {
+        if let Ok(json) = serde_json::to_vec(msg) {
+            let _ = tx_c.write_record(s, crate::protocol::FRAME_TAG_JSON, &json);
         }
     };
 
@@ -1442,6 +1563,7 @@ fn run_stream(
     loop {
         if stop.load(Ordering::Relaxed) {
             send_ctrl(
+                &mut tx_cipher,
                 &mut stream,
                 &Message::Bye {
                     reason: "viewer closed".to_string(),
@@ -1453,17 +1575,26 @@ fn run_stream(
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
                 ViewerCmd::SelectMonitor(mid) => {
-                    send_ctrl(&mut stream, &Message::SelectMonitor { monitor_id: mid });
+                    send_ctrl(
+                        &mut tx_cipher,
+                        &mut stream,
+                        &Message::SelectMonitor { monitor_id: mid },
+                    );
                     seq_expected = None;
                 }
                 ViewerCmd::SetAudio(on) => {
                     if let Some(a) = audio_rx.as_ref() {
                         a.set_muted(!on);
                     }
-                    send_ctrl(&mut stream, &Message::SetAudio { enabled: on });
+                    send_ctrl(
+                        &mut tx_cipher,
+                        &mut stream,
+                        &Message::SetAudio { enabled: on },
+                    );
                 }
                 ViewerCmd::SetLatencyProfile(prof) => {
                     send_ctrl(
+                        &mut tx_cipher,
                         &mut stream,
                         &Message::SetLatencyProfile {
                             profile: prof.code().to_string(),
@@ -1473,34 +1604,34 @@ fn run_stream(
             }
         }
 
-        let evt = if binary_mode {
-            match crate::protocol::read_binary_packet(&mut reader) {
-                Ok(None) => break,
-                Ok(Some(BinaryPacket::Video { seq, rtt_ms, jpeg })) => {
-                    Some((Some((seq, rtt_ms, jpeg)), None))
-                }
-                Ok(Some(BinaryPacket::Json(msg))) => Some((None, Some(msg))),
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut =>
-                {
+        let evt = match rx_cipher.read_record(&mut reader, 32 * 1024 * 1024 + 64) {
+            Ok(None) => break,
+            Ok(Some((crate::protocol::FRAME_TAG_VIDEO, payload))) => {
+                if payload.len() < 12 {
                     continue;
                 }
-                Err(_) => break,
+                let seq = u64::from_be_bytes(payload[0..8].try_into().unwrap());
+                let rtt_x100 = u32::from_be_bytes(payload[8..12].try_into().unwrap());
+                let jpeg = payload[12..].to_vec();
+                Some((Some((seq, rtt_x100 as f32 / 100.0, jpeg)), None))
             }
-        } else {
-            let mut line = String::new();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => crate::protocol::decode(line.trim()).map(|m| (None, Some(m))),
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut =>
+            Ok(Some((crate::protocol::FRAME_TAG_JSON, payload))) => {
+                match std::str::from_utf8(&payload)
+                    .ok()
+                    .and_then(|t| crate::protocol::decode(t.trim()))
                 {
-                    continue;
+                    Some(msg) => Some((None, Some(msg))),
+                    None => continue,
                 }
-                Err(_) => break,
             }
+            Ok(Some(_)) => continue,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                continue;
+            }
+            Err(_) => break,
         };
 
         let Some((video, json_msg)) = evt else {
@@ -1528,6 +1659,7 @@ fn run_stream(
                 cv.notify_one();
             }
             send_ctrl(
+                &mut tx_cipher,
                 &mut stream,
                 &Message::Stats {
                     client_id: client_id.clone(),
@@ -1548,11 +1680,20 @@ fn run_stream(
                     monitors,
                     audio_enabled,
                     latency_profile,
+                    encrypted,
+                    sas: sess_sas,
                     ..
                 } => {
                     seq_expected = None;
                     let prof = LatencyProfile::from_code(&latency_profile);
-                    let _ = tx.send(StreamEvent::SessionMeta(monitor_id, monitors, audio_enabled, prof));
+                    let _ = tx.send(StreamEvent::SessionMeta(
+                        monitor_id,
+                        monitors,
+                        audio_enabled,
+                        prof,
+                        encrypted,
+                        sess_sas.unwrap_or_else(|| sas.clone()),
+                    ));
                     let _ = tx.send(StreamEvent::Stage(
                         ConnState::Streaming,
                         format!("Switched screen · up to {} fps", fps.max(1)),
@@ -1585,6 +1726,7 @@ fn run_stream(
                         cv.notify_one();
                     }
                     send_ctrl(
+                        &mut tx_cipher,
                         &mut stream,
                         &Message::Stats {
                             client_id: client_id.clone(),

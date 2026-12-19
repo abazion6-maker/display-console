@@ -6,6 +6,181 @@ use std::path::Path;
 
 pub const DB_FILE: &str = "display-console.db";
 
+const DPAPI_SECRET_PREFIX: &str = "dpapi:v1:";
+
+/// Protect an access code before it is persisted. Windows builds use current-user DPAPI;
+/// non-Windows builds retain the value so development and protocol tests remain portable.
+pub fn protect_secret(value: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let encrypted = dpapi_protect(value.as_bytes())?;
+        return Ok(format!("{DPAPI_SECRET_PREFIX}{}", encode_hex(&encrypted)));
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(value.to_string())
+    }
+}
+
+/// Unprotect a stored access code, accepting the legacy plaintext DB format for migration.
+pub fn unprotect_secret(value: &str) -> Result<String, String> {
+    let Some(encoded) = value.strip_prefix(DPAPI_SECRET_PREFIX) else {
+        return Ok(value.to_string());
+    };
+    let encrypted = decode_hex(encoded)?;
+    #[cfg(windows)]
+    {
+        let plain = dpapi_unprotect(&encrypted)?;
+        String::from_utf8(plain).map_err(|e| format!("saved access code is not valid UTF-8: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = encrypted;
+        Err("this access code was protected by Windows DPAPI and can only be opened by its Windows user account".to_string())
+    }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn decode_hex(text: &str) -> Result<Vec<u8>, String> {
+    if text.len() % 2 != 0 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("saved access code has an invalid protected representation".to_string());
+    }
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let hex = std::str::from_utf8(pair).map_err(|e| e.to_string())?;
+            u8::from_str_radix(hex, 16).map_err(|e| e.to_string())
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn dpapi_protect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+    #[link(name = "Crypt32")]
+    unsafe extern "system" {
+        fn CryptProtectData(
+            input: *const DataBlob,
+            description: *const u16,
+            entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt: *mut c_void,
+            flags: u32,
+            output: *mut DataBlob,
+        ) -> i32;
+    }
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+    if bytes.len() > u32::MAX as usize {
+        return Err("access code is too large to protect".to_string());
+    }
+    let mut input_bytes = bytes.to_vec();
+    let input = DataBlob {
+        cb_data: input_bytes.len() as u32,
+        pb_data: input_bytes.as_mut_ptr(),
+    };
+    let mut output = DataBlob {
+        cb_data: 0,
+        pb_data: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptProtectData(
+            &input,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0x1, // CRYPTPROTECT_UI_FORBIDDEN
+            &mut output,
+        )
+    };
+    if ok == 0 || output.pb_data.is_null() {
+        return Err("Windows DPAPI could not protect the saved access code".to_string());
+    }
+    let protected =
+        unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize).to_vec() };
+    unsafe {
+        std::ptr::write_bytes(output.pb_data, 0, output.cb_data as usize);
+        LocalFree(output.pb_data.cast());
+    }
+    input_bytes.fill(0);
+    Ok(protected)
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+    #[link(name = "Crypt32")]
+    unsafe extern "system" {
+        fn CryptUnprotectData(
+            input: *const DataBlob,
+            description: *mut *mut u16,
+            entropy: *const DataBlob,
+            reserved: *mut c_void,
+            prompt: *mut c_void,
+            flags: u32,
+            output: *mut DataBlob,
+        ) -> i32;
+    }
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    }
+    if bytes.len() > u32::MAX as usize {
+        return Err("saved access code is too large to open".to_string());
+    }
+    let mut input_bytes = bytes.to_vec();
+    let input = DataBlob {
+        cb_data: input_bytes.len() as u32,
+        pb_data: input_bytes.as_mut_ptr(),
+    };
+    let mut output = DataBlob {
+        cb_data: 0,
+        pb_data: std::ptr::null_mut(),
+    };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0x1, // CRYPTPROTECT_UI_FORBIDDEN
+            &mut output,
+        )
+    };
+    if ok == 0 || output.pb_data.is_null() {
+        return Err("Windows DPAPI could not open the saved access code for this user".to_string());
+    }
+    let plain =
+        unsafe { std::slice::from_raw_parts(output.pb_data, output.cb_data as usize).to_vec() };
+    unsafe {
+        std::ptr::write_bytes(output.pb_data, 0, output.cb_data as usize);
+        LocalFree(output.pb_data.cast());
+    }
+    input_bytes.fill(0);
+    Ok(plain)
+}
+
 #[derive(Clone, Debug)]
 pub struct SettingRow {
     pub key: String,
@@ -189,7 +364,7 @@ impl Db {
             .unwrap_or_else(|_| default.to_string())
     }
 
-    pub fn setting_set(&mut self, key: &str, value: &str) -> Result<(), String> {
+    pub fn setting_set(&self, key: &str, value: &str) -> Result<(), String> {
         self.conn
             .execute(
                 "INSERT INTO settings(key, value) VALUES(?1, ?2)
@@ -477,6 +652,14 @@ mod tests {
     use crate::model::{ConnType, DisplayMode, EncodingType, LicenseType, OsType};
 
     #[test]
+    fn persisted_secret_roundtrip_and_legacy_value() {
+        let secret = "A1B2C3D4E5F60718";
+        let protected = protect_secret(secret).unwrap();
+        assert_eq!(unprotect_secret(&protected).unwrap(), secret);
+        assert_eq!(unprotect_secret("A1B2C3D4").unwrap(), "A1B2C3D4");
+    }
+
+    #[test]
     fn sqlite_schema_and_roundtrip_work() {
         let dir = std::env::temp_dir().join(format!("hkm_db_test_{}", uuid::Uuid::new_v4()));
         let mut db = Db::open(&dir).expect("open temp db");
@@ -530,8 +713,10 @@ mod tests {
             active_monitor_id: 2,
             active_monitor_name: "Display 2".to_string(),
         };
-        db.client_upsert(&client, "2026-12-18 12:05:00", false).unwrap();
-        db.client_upsert(&client, "2026-12-18 12:06:00", false).unwrap();
+        db.client_upsert(&client, "2026-12-18 12:05:00", false)
+            .unwrap();
+        db.client_upsert(&client, "2026-12-18 12:06:00", false)
+            .unwrap();
         let loaded = db.clients_load().unwrap();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].session_count, 1);
@@ -540,7 +725,14 @@ mod tests {
         assert!(loaded[0].flipped);
         assert_eq!(loaded[0].monitor_id, 2);
 
-        db.history_push("c-1", "Pixel 9", "2026-12-18 12:00:00", Some("2026-12-18 12:05:00"), "Disconnected properly").unwrap();
+        db.history_push(
+            "c-1",
+            "Pixel 9",
+            "2026-12-18 12:00:00",
+            Some("2026-12-18 12:05:00"),
+            "Disconnected properly",
+        )
+        .unwrap();
         assert_eq!(db.history_all().unwrap().len(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);

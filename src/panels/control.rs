@@ -1,7 +1,9 @@
 use crate::model::*;
 use crate::theme::*;
 use crate::widgets::*;
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, TextEdit, Ui, Vec2,
+};
 
 pub fn ui(
     ui: &mut Ui,
@@ -189,11 +191,7 @@ pub fn ui(
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        ui.label(
-                                            RichText::new(mname)
-                                                .size(10.0)
-                                                .color(TEXT_MUTED),
-                                        );
+                                        ui.label(RichText::new(mname).size(10.0).color(TEXT_MUTED));
                                     },
                                 );
                             });
@@ -295,7 +293,11 @@ pub fn ui(
                         };
                         let selected = state.preview_viewer_id.as_deref() == Some(c.id.as_str());
                         let border = if selected { ACCENT_BRIGHT } else { BORDER_SOFT };
-                        let fill = if selected { BG_CARD_HOVER } else { BG_CARD_SOFT };
+                        let fill = if selected {
+                            BG_CARD_HOVER
+                        } else {
+                            BG_CARD_SOFT
+                        };
                         let resp = egui::Frame::NONE
                             .fill(fill)
                             .stroke(Stroke::new(1.0_f32, border))
@@ -485,7 +487,7 @@ pub fn ui(
             let enc_trailing = if enc { "ON" } else { "OFF" };
             if toggle_row(
                 ui,
-                "Password protection (SHA-256 handshake)",
+                "Access code protection (channel-bound SHA-256)",
                 &mut enc,
                 enc_trailing,
             ) {
@@ -504,7 +506,7 @@ pub fn ui(
                     TextEdit::singleline(&mut state.password)
                         .desired_width(110.0)
                         .font(egui::TextStyle::Monospace)
-                        .char_limit(8)
+                        .char_limit(16)
                         .interactive(false),
                 );
                 if action_button(ui, "Generate new").clicked() {
@@ -520,7 +522,11 @@ pub fn ui(
         }
         hint_text(
             ui,
-            "8 uppercase hex characters (0-9, A-F). Switching password protection restarts the listener briefly.",
+            "16 uppercase hex characters (0-9, A-F). Switching password protection restarts the listener briefly.",
+        );
+        ok_text(
+            ui,
+            "Transport encryption is ON: video, audio, and control traffic use ephemeral ECDH P-256 + HKDF-SHA256 + AES-256-GCM. Compare the 6-char SAS code on the viewer to verify no MITM.",
         );
 
         ui.add_space(10.0);
@@ -642,7 +648,10 @@ pub fn ui(
                 .selected_text(presets[state.vdd_preset_idx.min(presets.len() - 1)])
                 .show_ui(ui, |ui| {
                     for (idx, label) in presets.iter().enumerate() {
-                        if ui.selectable_label(state.vdd_preset_idx == idx, *label).clicked() {
+                        if ui
+                            .selectable_label(state.vdd_preset_idx == idx, *label)
+                            .clicked()
+                        {
                             state.vdd_preset_idx = idx;
                         }
                     }

@@ -134,11 +134,7 @@ fn runtime_tab(ui: &mut Ui, state: &mut State) {
     section_header(ui, "DEBUGVIEW & BUNDLE EXPORT");
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("DebugView:")
-                    .size(12.5)
-                    .color(TEXT_SECONDARY),
-            );
+            ui.label(RichText::new("DebugView:").size(12.5).color(TEXT_SECONDARY));
             if state.debugview_available {
                 status_pill(ui, "Available", ACCENT_BRIGHT);
             } else {
@@ -203,7 +199,15 @@ fn system_tab(ui: &mut Ui, state: &State) {
         );
         kv_row(ui, "Computer name", &host);
         kv_row(ui, "Sharing status", state.status_text());
-        kv_row(ui, "TCP / UDP ports", &format!("{} / {}", active_tcp_port(), crate::protocol::DISCOVERY_PORT));
+        kv_row(
+            ui,
+            "TCP / UDP ports",
+            &format!(
+                "{} / {}",
+                active_tcp_port(),
+                crate::protocol::DISCOVERY_PORT
+            ),
+        );
         kv_row(
             ui,
             "Local Area Network",
@@ -251,12 +255,7 @@ fn system_tab(ui: &mut Ui, state: &State) {
         }
         for a in &state.adapters {
             soft_card(ui, |ui| {
-                ui.label(
-                    RichText::new(&a.name)
-                        .size(13.0)
-                        .strong()
-                        .color(TEXT_TITLE),
-                );
+                ui.label(RichText::new(&a.name).size(13.0).strong().color(TEXT_TITLE));
                 hint_text(
                     ui,
                     &format!(
@@ -310,8 +309,16 @@ fn incompatible_tab(ui: &mut Ui, state: &mut State) {
         );
         ui.add_space(4.0);
         let removable = [
-            ("lci_proxykmd.sys / lci_proxywddm.sys splashtop", "splashtop", 4usize),
-            ("MCTDesktopSvr.exe / mctkmd.sys / mctkmdldr.sys - MCT", "MCT", 5usize),
+            (
+                "lci_proxykmd.sys / lci_proxywddm.sys splashtop",
+                "splashtop",
+                4usize,
+            ),
+            (
+                "MCTDesktopSvr.exe / mctkmd.sys / mctkmdldr.sys - MCT",
+                "MCT",
+                5usize,
+            ),
             ("FLxHCIv.sys Fresco Logic", "Fresco Logic", 6usize),
         ];
         for (label, short, idx) in removable {
@@ -354,7 +361,10 @@ fn security_tab(ui: &mut Ui) {
         let sections = [
             ("Antivirus", "No Third Party Antivirus software detected!"),
             ("Firewall", "No Third Party Firewall software detected!"),
-            ("AntiSpyware", "No Third Party AntiSpyware software detected!"),
+            (
+                "AntiSpyware",
+                "No Third Party AntiSpyware software detected!",
+            ),
         ];
         for (title, detail) in sections {
             soft_card(ui, |ui| {
