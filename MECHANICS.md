@@ -1,6 +1,6 @@
 # HKM DISPLAY CONSOLE — Architecture & Mechanics Reference
 
-Version: **1.0.1** · Protocol: **`display-console-1`** · Android Package: **`com.displayconsole.viewer`**
+Version: **1.0.2** · Protocol: **`display-console-1`** · Android Package: **`com.displayconsole.viewer`**
 
 This document describes the architecture, wire protocol, persistence schema, brand theme, animation primitives, validation rules, and update-release configuration of **HKM DISPLAY CONSOLE** and its companion **Display Viewer** (Windows desktop and Android).
 
@@ -14,7 +14,7 @@ This document describes the architecture, wire protocol, persistence schema, bra
 | `display-viewer` | `src/viewer_main.rs` | Desktop viewer client with async LAN discovery and off-thread JPEG decoding |
 | `display_console` library | `src/lib.rs` | Shared `backend`, `db`, `model`, `protocol`, `theme`, and `widgets` modules |
 | `integration_test` | `src/bin/integration_test.rs` | End-to-end TCP server test (bad password rejection, auth, session, frame, stats ack, clean `Bye`) |
-| Android `Display Viewer` | `android/` | Zero-dependency Java viewer (`minSdk 24`, `targetSdk 34`) packaged into `android/dist/DisplayViewer-1.0.1.apk` |
+| Android `Display Viewer` | `android/` | Zero-dependency Java viewer (`minSdk 24`, `targetSdk 34`) packaged into `android/dist/DisplayViewer-1.0.2.apk` |
 
 ### CLI Flags
 
@@ -38,25 +38,27 @@ Transport: newline-delimited JSON over TCP port **29452** (with automatic fallba
 Announcement format:
 
 ```text
-DISPLAY-CONSOLE v1.0.1 host=<HOSTNAME> ip=<IPV4> port=<BOUND_TCP_PORT>
+DISPLAY-CONSOLE v1.0.2 host=<HOSTNAME> ip=<IPV4> port=<BOUND_TCP_PORT>
 ```
 
 ### Message Types
 
 | `type` | Direction | Key Fields |
 | --- | --- | --- |
-| `hello` | Viewer -> Console | `protocol`, `client_id`, `description`, `os`, `version` |
+| `hello` | Viewer -> Console | `protocol`, `client_id`, `description`, `os`, `version`, optional `monitor_id` |
 | `challenge` | Console -> Viewer | `protocol`, `salt`, `server_name`, `server_version` |
 | `auth` | Viewer -> Console | `proof` = lowercase hex `sha256(salt + password)` (empty string when protection is OFF) |
 | `auth_result` | Console -> Viewer | `ok`, `message`, `client_id` |
-| `session` | Console -> Viewer | `wall_index`, `width`, `height`, `fps` |
+| `session` | Console -> Viewer | `wall_index`, `width`, `height`, `fps`, `monitor_id`, `monitors` |
+| `select_monitor` | Viewer -> Console | `monitor_id` (`0` = follow console default) |
 | `frame` | Console -> Viewer | `seq`, `jpeg_b64`, `rtt_ms` |
 | `stats` | Viewer -> Console | `client_id`, `frames_received`, `bytes_received`, `latency_ms`, `ack_seq` |
 | `bye` | Either | `reason` |
 
 ### Concurrency & RTT Design
 
-- **`FrameBroadcaster`**: Captures the primary display via `xcap` and JPEG-encodes it once per 33 ms window (quality 80), sharing `Arc<String>` base64 payloads across all connected viewers.
+- **`FrameBroadcaster`**: Captures each requested monitor via `xcap` and JPEG-encodes it once per 33 ms window per monitor (quality 80), sharing `Arc<String>` base64 payloads across all viewers watching that screen.
+- **Console live preview**: Background `hkm-preview` thread captures downscaled RGBA thumbnails (`max_width = 520`) for **Dashboard & Control** and **Devices & Sessions**.
 - **Dedicated `viewer-rx` reader thread**: Reads viewer control messages (`stats`, `bye`, EOF) onto an `mpsc` channel so the server frame loop never stalls waiting on socket reads.
 - **Real RTT & telemetry**: Console tracks send timestamps in a bounded 128-entry `VecDeque<(seq, Instant)>` and computes RTT when `stats.ack_seq` arrives; viewers mirror the measured `rtt_ms` received on `frame` messages.
 - **Clean disconnect**: `SessionGuard` removes the viewer from `ServerState.viewers` and appends a `DisconnectedEvent` on exit, `Bye`, EOF, or server stop.
@@ -134,7 +136,7 @@ Palette: **HKM Cobalt & Midnight Slate Blue** (`src/theme.rs` and `android/app/s
 
 ## 6. Updates & Releases
 
-- Source of truth version file: [`version.txt`](version.txt) (`1.0.1`)
+- Source of truth version file: [`version.txt`](version.txt) (`1.0.2`)
 - Default update check URL: `https://raw.githubusercontent.com/abazion6-maker/display-console/main/version.txt`
 - Also supports GitHub Releases JSON payloads (`tag_name`, `html_url`), e.g. `https://api.github.com/repos/abazion6-maker/display-console/releases/latest` via `HKM_UPDATE_URL`.
 - When a newer semantic version is found, the footer surfaces **Update \<ver\> ready** and opens the matching release page at `https://github.com/abazion6-maker/display-console/releases/tag/v<ver>` (or the payload's `html_url`).

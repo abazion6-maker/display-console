@@ -11,9 +11,31 @@ enum ConnAction {
     SetFilter(ConnFilter),
     DeleteAll(Vec<String>, String),
     SortToggle,
+    SetMonitor(String, u32),
+    RefreshMonitors,
 }
 
-pub fn ui(ui: &mut Ui, state: &mut State) {
+pub fn ui(
+    ui: &mut Ui,
+    state: &mut State,
+    preview: Option<(&egui::TextureHandle, u32, &str, u32, u32)>,
+    preview_err: Option<&str>,
+) {
+    // Synchronize the live preview target on Devices & Sessions with the selected viewer.
+    if let Some(sel_id) = state.selected_client.clone() {
+        let sel_info = state
+            .client_by_id(&sel_id)
+            .map(|sel| (state.effective_connected(sel), sel.monitor_id));
+        if let Some((is_conn, mon_id)) = sel_info {
+            if is_conn {
+                state.preview_viewer_id = Some(sel_id);
+            } else if mon_id > 0 {
+                state.preview_viewer_id = None;
+                state.preview_monitor_id = mon_id;
+            }
+        }
+    }
+
     // Delete key removes the selected client.
     if !ui.ctx().wants_keyboard_input()
         && ui.input(|i| i.key_pressed(egui::Key::Delete))
@@ -146,7 +168,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
         ui.add_space(6.0);
         ui.vertical(|ui| {
             ui.set_min_width(250.0);
-            render_detail(ui, state, &mut action);
+            render_detail(ui, state, &mut action, preview, preview_err);
         });
     });
 
@@ -249,6 +271,14 @@ fn apply_action(state: &mut State, act: ConnAction) {
         }
         ConnAction::SortToggle => {
             state.sort_asc = !state.sort_asc;
+        }
+        ConnAction::SetMonitor(id, mid) => {
+            state.set_client_monitor(&id, mid);
+            state.preview_viewer_id = Some(id);
+            state.preview_monitor_id = mid;
+        }
+        ConnAction::RefreshMonitors => {
+            state.refresh_monitors();
         }
     }
 }
@@ -590,7 +620,13 @@ fn client_row(ui: &mut Ui, state: &State, c: &Client, action: &mut Option<ConnAc
     });
 }
 
-fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
+fn render_detail(
+    ui: &mut Ui,
+    state: &State,
+    action: &mut Option<ConnAction>,
+    preview: Option<(&egui::TextureHandle, u32, &str, u32, u32)>,
+    preview_err: Option<&str>,
+) {
     let Some(c) = state
         .selected_client
         .as_ref()
@@ -643,6 +679,89 @@ fn render_detail(ui: &mut Ui, state: &State, action: &mut Option<ConnAction>) {
         });
         if danger_button(ui, "Delete").clicked() {
             *action = Some(ConnAction::Delete(c.id.clone(), c.description.clone()));
+        }
+    });
+    ui.add_space(8.0);
+
+    section_header(ui, "CAPTURE SCREEN & PREVIEW");
+    soft_card(ui, |ui| {
+        let shown_mid = if c.active_monitor_id > 0 {
+            c.active_monitor_id
+        } else if c.monitor_id > 0 {
+            c.monitor_id
+        } else {
+            state.default_monitor_id
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Assigned screen:")
+                    .size(12.0)
+                    .color(TEXT_SECONDARY),
+            );
+            egui::ComboBox::from_id_salt(("viewer_monitor_combo", &c.id))
+                .selected_text(state.monitor_short_label(c.monitor_id))
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(c.monitor_id == 0, "Follow Console Default (Primary)")
+                        .clicked()
+                    {
+                        *action = Some(ConnAction::SetMonitor(c.id.clone(), 0));
+                    }
+                    for (idx, m) in state.monitors.iter().enumerate() {
+                        let tag = if m.is_primary { "Primary" } else { "Extended" };
+                        let text = format!(
+                            "Screen {} · {} — {} ({}x{})",
+                            idx + 1,
+                            tag,
+                            m.name,
+                            m.width,
+                            m.height
+                        );
+                        if ui.selectable_label(c.monitor_id == m.id, text).clicked() {
+                            *action = Some(ConnAction::SetMonitor(c.id.clone(), m.id));
+                        }
+                    }
+                });
+            if action_button(ui, "Refresh screens").clicked() {
+                *action = Some(ConnAction::RefreshMonitors);
+            }
+        });
+        ui.add_space(6.0);
+        if connected {
+            kv_row_colored(
+                ui,
+                "Active stream screen",
+                &if !c.active_monitor_name.is_empty() {
+                    format!(
+                        "{} ({})",
+                        state.monitor_short_label(shown_mid),
+                        c.active_monitor_name
+                    )
+                } else {
+                    state.monitor_short_label(shown_mid)
+                },
+                ACCENT_BRIGHT,
+            );
+        }
+        if let Some((tex, _mid, _mname, pw, ph)) = preview {
+            let max_w = (ui.available_width() - 8.0).clamp(160.0, 380.0);
+            let aspect = pw as f32 / ph.max(1) as f32;
+            let mut dw = max_w;
+            let mut dh = dw / aspect;
+            if dh > 180.0 {
+                dh = 180.0;
+                dw = dh * aspect;
+            }
+            ui.add_space(4.0);
+            ui.add(
+                egui::Image::from_texture(egui::load::SizedTexture::new(
+                    tex.id(),
+                    egui::Vec2::new(dw, dh),
+                ))
+                .corner_radius(6),
+            );
+        } else if let Some(err) = preview_err {
+            hint_text(ui, &format!("Preview unavailable: {err}"));
         }
     });
     ui.add_space(8.0);

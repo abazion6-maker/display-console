@@ -3,7 +3,7 @@
 **HKM DISPLAY CONSOLE** is a multi-display streaming console and video wall studio built with Rust (`eframe`/`egui`), accompanied by **Display Viewer** clients for Windows desktops and Android phones/tablets.
 
 - **Repository:** <https://github.com/abazion6-maker/display-console>
-- **Direct APK download:** <https://github.com/abazion6-maker/display-console/raw/main/android/dist/DisplayViewer-1.0.1.apk>
+- **Direct APK download:** <https://github.com/abazion6-maker/display-console/raw/main/android/dist/DisplayViewer-1.0.2.apk>
 - **Release notes:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · **Version file:** [version.txt](version.txt)
 
 | Dashboard & Control | Connect Viewer | Display Viewer |
@@ -12,13 +12,13 @@
 
 ## Install the Android viewer (APK)
 
-1. Download **[android/dist/DisplayViewer-1.0.1.apk](android/dist/DisplayViewer-1.0.1.apk)** to your Android phone or tablet.
+1. Download **[android/dist/DisplayViewer-1.0.2.apk](android/dist/DisplayViewer-1.0.2.apk)** to your Android phone or tablet.
 2. Open the file. If Android asks, allow "Install unknown apps" for the app you opened it with (Files/Chrome), then tap **Install**.
 3. Connect the phone to the **same Wi-Fi network** as the PC running **HKM DISPLAY CONSOLE**.
 4. On the PC, open **HKM DISPLAY CONSOLE** and keep **Sharing ON**. The IPv4 address, TCP port, and optional 8-character access code appear on the **Connect Viewer** page.
 5. Open **Display Viewer** on the phone, tap **Scan for consoles** (or enter the PC's address and tap **Use address**), enter the access code only if password protection is ON, and tap **Connect**. Tap the video frame to hide/show the controls.
 
-Requirements: Android 7.0 (API 24) or newer. Package `com.displayconsole.viewer`, version `1.0.1`.
+Requirements: Android 7.0 (API 24) or newer. Package `com.displayconsole.viewer`, version `1.0.2`.
 
 ## Run the desktop apps
 
@@ -59,7 +59,8 @@ Environment overrides:
 - **HKM Blue Design & Animations**: Cobalt and midnight slate theme (`#09111F`, `#0D192D`, `#2563EB`, `#38BDF8`) with animated toggles, ripple pulse dots, shimmer progress bars, live 3-bar signal equalizers, and an animated link topology diagram.
 - **Dashboard & Control**: Live KPI telemetry tiles (active viewers, stream bitrate, security state, video wall status), sharing switch, viewer pairing card, auto-start, SHA-256 access-code protection, and connection-loss/close timers.
 - **Network & USB, Devices & Sessions, Video Wall Studio**: Real Windows adapter enumeration, persistent client registry and Session History tab in SQLite WAL mode, interactive video wall blueprint, Diagnostics & Logs export, Health Check, and guided tour.
-- **Shared Screen Capture & Low-Stall Streaming**: `FrameBroadcaster` caches each captured JPEG frame across viewers; dedicated reader thread and `Condvar` decoder keep UI threads responsive while tracking real round-trip latency (`ack_seq` / `rtt_ms`).
+- **Live Screen & Viewer Preview + Extended Monitor Selection**: Preview any primary or extended monitor live inside **Dashboard & Control** and **Devices & Sessions**, see which viewer is connected to which screen, assign different extended monitors per viewer, and switch screens live from **Display Viewer**.
+- **Shared Screen Capture & Low-Stall Streaming**: Per-monitor `FrameBroadcaster` caches each captured JPEG frame across viewers watching that screen; dedicated reader thread and `Condvar` decoder keep UI threads responsive while tracking real round-trip latency (`ack_seq` / `rtt_ms`).
 - **Release Update Checking**: Checks `version.txt` or GitHub Releases JSON (`tag_name`, `html_url`) off the UI thread and links directly to the matching GitHub release page.
 
 ## Build the Android APK
@@ -72,7 +73,7 @@ python scripts\make_icons.py
 powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1 -Sdk "C:\path\to\android-sdk"
 ```
 
-Output: `android/dist/DisplayViewer-1.0.1.apk`, signed with `android/keystore/display-viewer.jks` (alias/password `displayviewer`; replace with your own private key for public store distribution).
+Output: `android/dist/DisplayViewer-1.0.2.apk`, signed with `android/keystore/display-viewer.jks` (alias/password `displayviewer`; replace with your own private key for public store distribution).
 
 ## Status & Verification
 

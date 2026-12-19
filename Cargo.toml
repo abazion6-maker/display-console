@@ -1,6 +1,6 @@
 [package]
 name = "display-console"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "HKM DISPLAY CONSOLE - multi-display sharing and video wall workspace"
 authors = ["HKM DISPLAY CONSOLE Team"]

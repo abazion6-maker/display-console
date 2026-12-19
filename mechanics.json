@@ -1,7 +1,7 @@
 {
   "product": "HKM DISPLAY CONSOLE",
   "companion": "Display Viewer",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "android_package": "com.displayconsole.viewer",
   "protocol": {
     "name": "display-console-1",
@@ -26,6 +26,7 @@
       "auth",
       "auth_result",
       "session",
+      "select_monitor",
       "frame",
       "stats",
       "bye"
@@ -123,7 +124,7 @@
       "name": "Display Viewer (Android)",
       "entry": "android/app/src/main/java/com/displayconsole/viewer/MainActivity.java",
       "stack": "Java (no third-party dependencies), minSdk 24, targetSdk 34",
-      "artifact": "android/dist/DisplayViewer-1.0.1.apk"
+      "artifact": "android/dist/DisplayViewer-1.0.2.apk"
     }
   ]
 }

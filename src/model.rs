@@ -315,6 +315,12 @@ pub struct Client {
     pub quality: i32,
     pub flipped: bool,
     pub distribution: u32,
+    /// Persisted capture monitor override for this viewer (0 = follow console default).
+    pub monitor_id: u32,
+    /// Actual monitor ID currently streamed to this viewer.
+    pub active_monitor_id: u32,
+    /// Actual monitor display name currently streamed to this viewer.
+    pub active_monitor_name: String,
 }
 
 impl Client {
@@ -594,6 +600,9 @@ fn base_client(
         quality: 1,
         flipped: false,
         distribution: 0,
+        monitor_id: 0,
+        active_monitor_id: 0,
+        active_monitor_name: String::new(),
     }
 }
 
@@ -631,6 +640,13 @@ pub struct State {
     pub usb_android_enabled: bool,
     pub usb_ios_enabled: bool,
     pub adapters: Vec<NetworkAdapter>,
+
+    // Multi-monitor capture & preview
+    pub monitors: Vec<crate::protocol::MonitorInfo>,
+    pub default_monitor_id: u32,
+    pub preview_monitor_id: u32,
+    pub preview_viewer_id: Option<String>,
+    pub pending_monitor_updates: Vec<(String, u32)>,
 
     // Connections
     pub clients: Vec<Client>,
@@ -720,6 +736,11 @@ impl State {
             usb_android_enabled: false,
             usb_ios_enabled: false,
             adapters: NetworkAdapter::real_list(),
+            monitors: crate::backend::list_monitors(),
+            default_monitor_id: 0,
+            preview_monitor_id: 0,
+            preview_viewer_id: None,
+            pending_monitor_updates: Vec::new(),
             clients: Vec::new(),
             selected_client: None,
             conn_filter: ConnFilter::Root,
@@ -795,6 +816,11 @@ impl State {
         self.usb_ios_enabled = db.setting_get("usb_ios_enabled", "0") == "1";
         self.videowall_enabled = db.setting_get("videowall_enabled", "0") == "1";
         self.tour_done = db.setting_get("tour_done", "0") == "1";
+        self.default_monitor_id = db
+            .setting_get("default_monitor_id", "0")
+            .parse()
+            .unwrap_or(0);
+        self.preview_monitor_id = self.default_monitor_id;
 
         // Walls
         if let Ok(walls) = db.walls_load() {
@@ -895,6 +921,11 @@ impl State {
                     c.quality = row.quality.clamp(1, 100);
                     c.flipped = row.flipped;
                     c.distribution = row.distribution;
+                    c.monitor_id = row.monitor_id;
+                    if row.monitor_id > 0 {
+                        self.pending_monitor_updates
+                            .push((c.id.clone(), row.monitor_id));
+                    }
                     if !row.disconnect_reason.is_empty() {
                         c.disconnect_reason = row.disconnect_reason;
                     }
@@ -920,7 +951,7 @@ impl State {
         let mut out = String::with_capacity(512);
         let _ = write!(
             out,
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.server_on as u8,
             self.auto_start as u8,
             self.encryption_enabled as u8,
@@ -932,6 +963,7 @@ impl State {
             self.usb_ios_enabled as u8,
             self.videowall_enabled as u8,
             self.tour_done as u8,
+            self.default_monitor_id,
         );
         for w in self.walls.values() {
             let _ = write!(out, ";w{}:{}x{}@{}", w.index, w.width, w.height, w.fps);
@@ -939,7 +971,7 @@ impl State {
         for c in &self.clients {
             let _ = write!(
                 out,
-                ";c{}:{}:{}:{}:{}:{:?}:{},{},{},{},{}:{},{},{},{},{}",
+                ";c{}:{}:{}:{}:{}:{:?}:{},{},{},{},{}:{},{},{},{},{},{}",
                 c.id,
                 c.connected as u8,
                 c.width,
@@ -956,6 +988,7 @@ impl State {
                 c.quality,
                 c.flipped as u8,
                 c.distribution,
+                c.monitor_id,
             );
         }
         if self.pending_clear_all
@@ -1020,6 +1053,7 @@ impl State {
             if self.videowall_enabled { "1" } else { "0" },
         )?;
         db.setting_set("tour_done", if self.tour_done { "1" } else { "0" })?;
+        db.setting_set("default_monitor_id", &self.default_monitor_id.to_string())?;
         db.setting_set("server_name", &crate::backend::hostname())?;
         db.setting_set("server_ip", &crate::backend::primary_ipv4())?;
 
@@ -1044,6 +1078,108 @@ impl State {
             self.session_history = hist;
         }
         Ok(())
+    }
+
+    // ---------- Multi-monitor capture & preview ----------
+
+    pub fn refresh_monitors(&mut self) {
+        self.monitors = crate::backend::list_monitors();
+        if self.default_monitor_id > 0
+            && !self.monitors.iter().any(|m| m.id == self.default_monitor_id)
+        {
+            self.default_monitor_id = 0;
+        }
+        if self.preview_monitor_id > 0
+            && !self.monitors.iter().any(|m| m.id == self.preview_monitor_id)
+        {
+            self.preview_monitor_id = self.default_monitor_id;
+        }
+    }
+
+    pub fn set_default_monitor(&mut self, monitor_id: u32) {
+        self.default_monitor_id = monitor_id;
+        self.preview_monitor_id = monitor_id;
+        self.preview_viewer_id = None;
+        let label = self.monitor_label(monitor_id);
+        self.notice = Some(Notice::ok(format!("Default capture screen set to {label}.")));
+    }
+
+    pub fn set_client_monitor(&mut self, client_id: &str, monitor_id: u32) {
+        let desc = if let Some(c) = self.clients.iter_mut().find(|c| c.id == client_id) {
+            c.monitor_id = monitor_id;
+            Some(c.description.clone())
+        } else {
+            None
+        };
+        if let Some(desc) = desc {
+            self.pending_monitor_updates
+                .push((client_id.to_string(), monitor_id));
+            let label = self.monitor_label(monitor_id);
+            self.notice = Some(Notice::ok(format!("{desc} switched to {label}.")));
+        }
+    }
+
+    pub fn effective_preview_monitor_id(&self) -> u32 {
+        if let Some(vid) = &self.preview_viewer_id {
+            if let Some(c) = self.clients.iter().find(|c| &c.id == vid) {
+                if c.active_monitor_id > 0 {
+                    return c.active_monitor_id;
+                }
+                if c.monitor_id > 0 {
+                    return c.monitor_id;
+                }
+            }
+        }
+        if self.preview_monitor_id > 0 {
+            return self.preview_monitor_id;
+        }
+        self.default_monitor_id
+    }
+
+    pub fn monitor_short_label(&self, monitor_id: u32) -> String {
+        if monitor_id == 0 {
+            if let Some(p) = self.monitors.iter().find(|m| m.is_primary) {
+                return format!("Primary ({}x{})", p.width, p.height);
+            }
+            return "Primary".to_string();
+        }
+        if let Some((idx, m)) = self
+            .monitors
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.id == monitor_id)
+        {
+            let tag = if m.is_primary { "Primary" } else { "Extended" };
+            format!("Screen {} · {} ({}x{})", idx + 1, tag, m.width, m.height)
+        } else {
+            format!("Monitor #{monitor_id}")
+        }
+    }
+
+    pub fn monitor_label(&self, monitor_id: u32) -> String {
+        if monitor_id == 0 {
+            return "Follow Console Default (Primary)".to_string();
+        }
+        if let Some((idx, m)) = self
+            .monitors
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.id == monitor_id)
+        {
+            let tag = if m.is_primary { "Primary" } else { "Extended" };
+            format!(
+                "Screen {} · {} — {} ({}x{} @ {},{})",
+                idx + 1,
+                tag,
+                m.name,
+                m.width,
+                m.height,
+                m.x,
+                m.y
+            )
+        } else {
+            format!("Monitor #{monitor_id}")
+        }
     }
 
     // ---------- Server state ----------
@@ -1204,6 +1340,10 @@ impl State {
                 c.latency_ms = v.latency_ms;
                 c.bits_per_sec = v.bits_per_sec;
                 c.frames_per_sec = v.fps;
+                if v.monitor_id > 0 {
+                    c.active_monitor_id = v.monitor_id;
+                    c.active_monitor_name = v.monitor_name.clone();
+                }
             } else {
                 let mut c = base_client(
                     &v.client_id,
@@ -1225,6 +1365,8 @@ impl State {
                 c.bits_per_sec = v.bits_per_sec;
                 c.latency_ms = v.latency_ms;
                 c.frames_per_sec = v.fps;
+                c.active_monitor_id = v.monitor_id;
+                c.active_monitor_name = v.monitor_name.clone();
                 self.pending_session_bumps.push(v.client_id.clone());
                 self.clients.push(c);
             }

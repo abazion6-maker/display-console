@@ -2,14 +2,14 @@
 //! interactive stream overlay and HKM Blue UI.
 
 use crate::backend;
-use crate::protocol::Message;
+use crate::protocol::{Message, MonitorInfo};
 use eframe::egui;
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Margin, RichText, Sense, Stroke};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,7 @@ struct StreamFrame {
 enum StreamEvent {
     Decoded(DecodedFrame),
     Stage(ConnState, String, u32),
+    SessionMeta(Option<u32>, Vec<MonitorInfo>),
     Failed(String),
     Finished(String),
 }
@@ -70,6 +71,7 @@ pub struct ViewerApp {
     status: String,
     // stream
     rx: Option<Receiver<StreamEvent>>,
+    cmd_tx: Option<Sender<u32>>,
     stop: Option<Arc<AtomicBool>>,
     texture: Option<egui::TextureHandle>,
     frame_w: u32,
@@ -80,6 +82,8 @@ pub struct ViewerApp {
     last_frame_at: Option<Instant>,
     latency_ms: f32,
     show_overlay: bool,
+    monitors: Vec<MonitorInfo>,
+    active_monitor_id: Option<u32>,
 }
 
 struct ShotState {
@@ -115,6 +119,7 @@ impl ViewerApp {
             state: ConnState::Idle,
             status: "Ready. Scan for HKM DISPLAY CONSOLE hosts on your LAN.".to_string(),
             rx: None,
+            cmd_tx: None,
             stop: None,
             texture: None,
             frame_w: 0,
@@ -125,6 +130,8 @@ impl ViewerApp {
             last_frame_at: None,
             latency_ms: 0.0,
             show_overlay: true,
+            monitors: Vec::new(),
+            active_monitor_id: None,
         };
         if let Some(addr) = auto_connect {
             app.manual_addr = addr;
@@ -285,7 +292,9 @@ impl ViewerApp {
 
         let password = self.password.clone();
         let (tx, rx) = channel::<StreamEvent>();
+        let (cmd_tx, cmd_rx) = channel::<u32>();
         self.rx = Some(rx);
+        self.cmd_tx = Some(cmd_tx);
         let stop = Arc::new(AtomicBool::new(false));
         self.stop = Some(stop.clone());
         let addr = server.addr;
@@ -295,7 +304,7 @@ impl ViewerApp {
             .name("viewer-stream".into())
             .spawn(move || {
                 let tx_done = tx.clone();
-                match run_stream(addr, port, &password, tx, stop) {
+                match run_stream(addr, port, &password, tx, cmd_rx, stop) {
                     Ok(reason) => {
                         let _ = tx_done.send(StreamEvent::Finished(reason));
                     }
@@ -312,8 +321,11 @@ impl ViewerApp {
             stop.store(true, Ordering::Relaxed);
         }
         self.rx = None;
+        self.cmd_tx = None;
         self.stop = None;
         self.texture = None;
+        self.monitors.clear();
+        self.active_monitor_id = None;
         self.state = ConnState::Disconnected;
         self.status = "Disconnected.".to_string();
     }
@@ -361,12 +373,21 @@ impl ViewerApp {
                     }
                     self.status = msg;
                 }
+                StreamEvent::SessionMeta(mid, mons) => {
+                    self.active_monitor_id = mid;
+                    if !mons.is_empty() {
+                        self.monitors = mons;
+                    }
+                }
                 StreamEvent::Failed(msg) => {
                     self.state = ConnState::Failed;
                     self.status = format!("Connection failed: {msg}");
                     self.rx = None;
+                    self.cmd_tx = None;
                     self.stop = None;
                     self.texture = None;
+                    self.monitors.clear();
+                    self.active_monitor_id = None;
                 }
                 StreamEvent::Finished(reason) => {
                     if self.state != ConnState::Failed {
@@ -568,6 +589,7 @@ impl ViewerApp {
                     }
                     if self.show_overlay {
                         let mut disconnect_now = false;
+                        let mut select_mon: Option<u32> = None;
                         egui::Area::new(Id::new("stream_overlay"))
                             .order(egui::Order::Foreground)
                             .anchor(Align2::CENTER_BOTTOM, [0.0, -40.0])
@@ -578,7 +600,7 @@ impl ViewerApp {
                                     .corner_radius(CornerRadius::same(10))
                                     .inner_margin(Margin::symmetric(14, 8))
                                     .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             crate::widgets::signal_bars(
                                                 ui,
                                                 true,
@@ -596,6 +618,23 @@ impl ViewerApp {
                                                 .size(11.5)
                                                 .color(crate::theme::TEXT_PRIMARY),
                                             );
+                                            if self.monitors.len() > 1 {
+                                                ui.add_space(6.0);
+                                                for (idx, m) in self.monitors.iter().enumerate() {
+                                                    let sel = self.active_monitor_id == Some(m.id);
+                                                    let tag = if m.is_primary { "P" } else { "E" };
+                                                    let btn = format!("S{}{}", idx + 1, tag);
+                                                    if crate::widgets::tab_button(ui, &btn, sel)
+                                                        .on_hover_text(format!(
+                                                            "{} ({}x{})",
+                                                            m.name, m.width, m.height
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        select_mon = Some(m.id);
+                                                    }
+                                                }
+                                            }
                                             ui.add_space(8.0);
                                             if crate::widgets::danger_button(ui, "Disconnect").clicked() {
                                                 disconnect_now = true;
@@ -608,6 +647,12 @@ impl ViewerApp {
                                         });
                                     });
                             });
+                        if let Some(mid) = select_mon {
+                            if let Some(cmd_tx) = &self.cmd_tx {
+                                let _ = cmd_tx.send(mid);
+                                self.active_monitor_id = Some(mid);
+                            }
+                        }
                         if disconnect_now {
                             self.disconnect();
                         }
@@ -956,6 +1001,7 @@ fn run_stream(
     port: u16,
     password: &str,
     tx: std::sync::mpsc::Sender<StreamEvent>,
+    cmd_rx: Receiver<u32>,
     stop: Arc<AtomicBool>,
 ) -> Result<String, String> {
     let sock_addr = SocketAddr::new(addr, port);
@@ -988,6 +1034,7 @@ fn run_stream(
         description,
         os: std::env::consts::OS.to_string(),
         version: backend::APP_VERSION.to_string(),
+        monitor_id: None,
     };
     stream
         .write_all(&crate::protocol::encode(&hello))
@@ -1040,7 +1087,15 @@ fn run_stream(
     let session =
         crate::protocol::decode(line.trim()).ok_or_else(|| "bad session".to_string())?;
     let fps = match session {
-        Message::Session { fps, .. } => fps.max(1),
+        Message::Session {
+            fps,
+            monitor_id,
+            monitors,
+            ..
+        } => {
+            let _ = tx.send(StreamEvent::SessionMeta(monitor_id, monitors));
+            fps.max(1)
+        }
         _ => 30,
     };
     let _ = tx.send(StreamEvent::Stage(
@@ -1109,6 +1164,13 @@ fn run_stream(
             close_reason = "Disconnected.".to_string();
             break;
         }
+        while let Ok(mid) = cmd_rx.try_recv() {
+            let _ = stream.write_all(&crate::protocol::encode(&Message::SelectMonitor {
+                monitor_id: mid,
+            }));
+            let _ = stream.flush();
+            seq_expected = None;
+        }
         let mut line = String::new();
         match reader.read_line(&mut line) {
             Ok(0) => break,
@@ -1125,6 +1187,20 @@ fn run_stream(
             continue;
         };
         match msg {
+            Message::Session {
+                fps,
+                monitor_id,
+                monitors,
+                ..
+            } => {
+                seq_expected = None;
+                let _ = tx.send(StreamEvent::SessionMeta(monitor_id, monitors));
+                let _ = tx.send(StreamEvent::Stage(
+                    ConnState::Streaming,
+                    format!("Switched screen · up to {} fps", fps.max(1)),
+                    fps.max(1),
+                ));
+            }
             Message::Frame {
                 seq,
                 jpeg_b64,

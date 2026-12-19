@@ -41,6 +41,18 @@ pub fn active_tcp_port() -> u16 {
     }
 }
 
+/// Metadata for one captureable host display (primary or extended monitor).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorInfo {
+    pub id: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub is_primary: bool,
+}
+
 /// One message on the wire: newline-delimited JSON control or frame message.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -52,6 +64,8 @@ pub enum Message {
         description: String,
         os: String,
         version: String,
+        #[serde(default)]
+        monitor_id: Option<u32>,
     },
     /// Console -> Viewer: challenge after Hello.
     Challenge {
@@ -68,13 +82,19 @@ pub enum Message {
         message: String,
         client_id: String,
     },
-    /// Console -> Viewer: session parameters (wall index, resolution).
+    /// Console -> Viewer: session parameters (wall index, resolution, monitors).
     Session {
         wall_index: Option<u32>,
         width: u32,
         height: u32,
         fps: u32,
+        #[serde(default)]
+        monitor_id: Option<u32>,
+        #[serde(default)]
+        monitors: Vec<MonitorInfo>,
     },
+    /// Viewer -> Console: switch the streamed monitor live (0 = follow console default).
+    SelectMonitor { monitor_id: u32 },
     /// Viewer -> Console: heart-beat / statistics report.
     Stats {
         client_id: String,
@@ -135,6 +155,19 @@ mod tests {
                 assert_eq!(ack_seq, 0);
                 assert_eq!(frames_received, 5);
             }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let legacy_hello = r#"{"type":"hello","protocol":"display-console-1","client_id":"c1","description":"Phone","os":"Android","version":"1.0.1"}"#;
+        match decode(legacy_hello).unwrap() {
+            Message::Hello { monitor_id, .. } => assert_eq!(monitor_id, None),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let sel = Message::SelectMonitor { monitor_id: 2 };
+        let sel_json = String::from_utf8(encode(&sel)).unwrap();
+        match decode(sel_json.trim()).unwrap() {
+            Message::SelectMonitor { monitor_id } => assert_eq!(monitor_id, 2),
             other => panic!("unexpected {other:?}"),
         }
     }

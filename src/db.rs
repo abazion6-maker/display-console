@@ -40,6 +40,7 @@ pub struct PersistedClient {
     pub flipped: bool,
     pub distribution: u32,
     pub disconnect_reason: String,
+    pub monitor_id: u32,
     pub first_seen: String,
     pub last_seen: String,
     pub session_count: u64,
@@ -164,6 +165,7 @@ impl Db {
             ("flipped", "INTEGER NOT NULL DEFAULT 0"),
             ("distribution", "INTEGER NOT NULL DEFAULT 0"),
             ("disconnect_reason", "TEXT NOT NULL DEFAULT ''"),
+            ("monitor_id", "INTEGER NOT NULL DEFAULT 0"),
         ];
         for (col, def) in additions {
             if !existing.iter().any(|c| c == col) {
@@ -275,7 +277,7 @@ impl Db {
                         width, height, ip, hostname, license, encoding, target_id,
                         adapter_luid, wall_index, x, y, rotation, disp_w, disp_h,
                         contrast, brightness, quality, flipped, distribution,
-                        disconnect_reason, first_seen, last_seen, session_count
+                        disconnect_reason, monitor_id, first_seen, last_seen, session_count
                  FROM clients
                  ORDER BY rowid",
             )
@@ -309,9 +311,10 @@ impl Db {
                     flipped: r.get(23)?,
                     distribution: r.get(24)?,
                     disconnect_reason: r.get(25)?,
-                    first_seen: r.get(26)?,
-                    last_seen: r.get(27)?,
-                    session_count: r.get(28)?,
+                    monitor_id: r.get::<_, i64>(26).unwrap_or(0).max(0) as u32,
+                    first_seen: r.get(27)?,
+                    last_seen: r.get(28)?,
+                    session_count: r.get(29)?,
                 })
             })
             .map_err(|e| format!("query clients: {e}"))?;
@@ -333,14 +336,14 @@ impl Db {
                     width, height, ip, hostname, license, encoding, target_id, adapter_luid,
                     wall_index, x, y, rotation, disp_w, disp_h,
                     contrast, brightness, quality, flipped, distribution,
-                    disconnect_reason, first_seen, last_seen, session_count
+                    disconnect_reason, monitor_id, first_seen, last_seen, session_count
                  )
                  VALUES(
                     ?1, ?2, ?3, ?4, ?5, ?6,
                     ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                     ?15, ?16, ?17, ?18, ?19, ?20,
                     ?21, ?22, ?23, ?24, ?25,
-                    ?26, ?27, ?28, 1
+                    ?26, ?27, ?28, ?29, 1
                  )
                  ON CONFLICT(client_id) DO UPDATE SET
                     description = excluded.description,
@@ -368,8 +371,9 @@ impl Db {
                     flipped = excluded.flipped,
                     distribution = excluded.distribution,
                     disconnect_reason = excluded.disconnect_reason,
-                    last_seen = CASE WHEN ?29 > 0 THEN excluded.last_seen ELSE clients.last_seen END,
-                    session_count = clients.session_count + ?29",
+                    monitor_id = excluded.monitor_id,
+                    last_seen = CASE WHEN ?30 > 0 THEN excluded.last_seen ELSE clients.last_seen END,
+                    session_count = clients.session_count + ?30",
                 params![
                     c.id,
                     c.description,
@@ -397,6 +401,7 @@ impl Db {
                     c.flipped,
                     c.distribution,
                     c.disconnect_reason,
+                    c.monitor_id as i64,
                     if c.connect_date.is_empty() { now } else { c.connect_date.as_str() },
                     if c.connect_stop.is_empty() || c.connect_stop == "--" { now } else { c.connect_stop.as_str() },
                     session_delta,
@@ -521,6 +526,9 @@ mod tests {
             quality: 85,
             flipped: true,
             distribution: 1,
+            monitor_id: 2,
+            active_monitor_id: 2,
+            active_monitor_name: "Display 2".to_string(),
         };
         db.client_upsert(&client, "2026-12-18 12:05:00", false).unwrap();
         db.client_upsert(&client, "2026-12-18 12:06:00", false).unwrap();
@@ -530,6 +538,7 @@ mod tests {
         assert_eq!(loaded[0].wall_index, Some(1));
         assert_eq!(loaded[0].quality, 85);
         assert!(loaded[0].flipped);
+        assert_eq!(loaded[0].monitor_id, 2);
 
         db.history_push("c-1", "Pixel 9", "2026-12-18 12:00:00", Some("2026-12-18 12:05:00"), "Disconnected properly").unwrap();
         assert_eq!(db.history_all().unwrap().len(), 1);

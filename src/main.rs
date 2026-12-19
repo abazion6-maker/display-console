@@ -120,6 +120,12 @@ struct ConsoleApp {
     shared: crate::backend::ServerShared,
     db: Option<crate::db::Db>,
     last_saved_fp: String,
+    preview_target: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    preview_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    preview_rx: std::sync::mpsc::Receiver<Result<(u32, String, u32, u32, Vec<u8>), String>>,
+    preview_tex: Option<egui::TextureHandle>,
+    preview_meta: Option<(u32, String, u32, u32)>,
+    preview_error: Option<String>,
 }
 
 impl ConsoleApp {
@@ -193,6 +199,34 @@ impl ConsoleApp {
             }
         }
 
+        let preview_target = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(
+            state.effective_preview_monitor_id(),
+        ));
+        let preview_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (preview_tx, preview_rx) = std::sync::mpsc::channel();
+        {
+            let target_bg = preview_target.clone();
+            let stop_bg = preview_stop.clone();
+            let _ = std::thread::Builder::new()
+                .name("hkm-preview".into())
+                .spawn(move || {
+                    while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                        let mid = target_bg.load(std::sync::atomic::Ordering::Relaxed);
+                        let req = if mid > 0 { Some(mid) } else { None };
+                        let res = crate::backend::capture_preview_rgba(req, 520);
+                        if preview_tx.send(res).is_err() {
+                            break;
+                        }
+                        for _ in 0..9 {
+                            if stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                });
+        }
+
         Self {
             state,
             shot: shot_path.map(|path| ShotState {
@@ -205,6 +239,12 @@ impl ConsoleApp {
             shared,
             db,
             last_saved_fp,
+            preview_target,
+            preview_stop,
+            preview_rx,
+            preview_tex: None,
+            preview_meta: None,
+            preview_error: None,
         }
     }
 
@@ -461,11 +501,20 @@ impl ConsoleApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let state = &mut self.state;
+                        let preview_snap = self
+                            .preview_tex
+                            .as_ref()
+                            .zip(self.preview_meta.as_ref())
+                            .map(|(tex, (mid, name, w, h))| (tex, *mid, name.as_str(), *w, *h));
                         match state.page {
-                            Page::Control => panels::control::ui(ui, state),
+                            Page::Control => {
+                                panels::control::ui(ui, state, preview_snap, self.preview_error.as_deref())
+                            }
                             Page::ConnectViewer => panels::connect::ui(ui, state),
                             Page::Interfaces(tab) => panels::interfaces::ui(ui, state, tab),
-                            Page::Connections => panels::connections::ui(ui, state),
+                            Page::Connections => {
+                                panels::connections::ui(ui, state, preview_snap, self.preview_error.as_deref())
+                            }
                             Page::Videowall => panels::videowall::ui(ui, state),
                             Page::Diagnostics
                             | Page::Incompatible
@@ -534,6 +583,42 @@ impl eframe::App for ConsoleApp {
             server.set_discovery(
                 self.state.effective_server_running() && self.state.lan_enabled,
             );
+            server.set_default_monitor(self.state.default_monitor_id);
+            for (cid, mid) in std::mem::take(&mut self.state.pending_monitor_updates) {
+                server.set_client_monitor(&cid, mid);
+            }
+        }
+        self.preview_target.store(
+            self.state.effective_preview_monitor_id(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let mut latest_preview = None;
+        while let Ok(res) = self.preview_rx.try_recv() {
+            latest_preview = Some(res);
+        }
+        if let Some(res) = latest_preview {
+            match res {
+                Ok((mid, name, w, h, rgba)) => {
+                    let img = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &rgba,
+                    );
+                    if let Some(tex) = &mut self.preview_tex {
+                        tex.set(img, egui::TextureOptions::LINEAR);
+                    } else {
+                        self.preview_tex = Some(ctx.load_texture(
+                            "hkm-monitor-preview",
+                            img,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                    self.preview_meta = Some((mid, name, w, h));
+                    self.preview_error = None;
+                }
+                Err(e) => {
+                    self.preview_error = Some(e);
+                }
+            }
         }
         self.state.apply_pending_update_result();
         self.state.tick();
@@ -607,6 +692,8 @@ impl eframe::App for ConsoleApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.preview_stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(db) = self.db.as_mut() {
             for c in &mut self.state.clients {
                 c.connected = false;

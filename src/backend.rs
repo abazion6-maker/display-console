@@ -2,18 +2,18 @@
 //! the TCP server (default port 29452 with auto-fallback), discovery
 //! announcements, shared screen capture streaming and update checking.
 
-use crate::protocol::Message;
+use crate::protocol::{Message, MonitorInfo};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "1.0.1";
+pub const APP_VERSION: &str = "1.0.2";
 
 /// Timestamp helper (YYYY-MM-DD HH:MM:SS local time).
 pub fn now_stamp() -> String {
@@ -343,6 +343,8 @@ pub fn compare_versions(a: &str, b: &str) -> bool {
 struct CachedFrame {
     seq: u64,
     captured_at: Instant,
+    monitor_id: u32,
+    monitor_name: String,
     width: u32,
     height: u32,
     jpeg_len: usize,
@@ -351,25 +353,32 @@ struct CachedFrame {
 
 struct FrameBroadcaster {
     seq: AtomicU64,
-    cache: Mutex<Option<CachedFrame>>,
+    caches: Mutex<HashMap<u32, CachedFrame>>,
 }
 
 impl FrameBroadcaster {
     fn new() -> Self {
         Self {
             seq: AtomicU64::new(0),
-            cache: Mutex::new(None),
+            caches: Mutex::new(HashMap::new()),
         }
     }
 
-    fn next_frame(&self, last_sent_seq: u64) -> Result<(u64, u32, u32, usize, Arc<String>), String> {
+    fn next_frame(
+        &self,
+        monitor_id: Option<u32>,
+        last_sent_seq: u64,
+    ) -> Result<(u32, String, u64, u32, u32, usize, Arc<String>), String> {
+        let key = monitor_id.unwrap_or(0);
         {
-            let guard = self.cache.lock().unwrap();
-            if let Some(cached) = &*guard {
+            let guard = self.caches.lock().unwrap();
+            if let Some(cached) = guard.get(&key) {
                 if cached.seq > last_sent_seq
                     && cached.captured_at.elapsed() < Duration::from_millis(33)
                 {
                     return Ok((
+                        cached.monitor_id,
+                        cached.monitor_name.clone(),
                         cached.seq,
                         cached.width,
                         cached.height,
@@ -380,7 +389,7 @@ impl FrameBroadcaster {
             }
         }
 
-        let img = capture_primary()?;
+        let (actual_id, actual_name, img) = capture_monitor(monitor_id)?;
         let (w, h) = (img.width(), img.height());
         let jpeg = jpeg_bytes(&img, 80);
         let jpeg_len = jpeg.len();
@@ -388,16 +397,31 @@ impl FrameBroadcaster {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let now = Instant::now();
 
-        let mut guard = self.cache.lock().unwrap();
-        *guard = Some(CachedFrame {
+        let mut guard = self.caches.lock().unwrap();
+        let entry = CachedFrame {
             seq,
             captured_at: now,
+            monitor_id: actual_id,
+            monitor_name: actual_name.clone(),
             width: w,
             height: h,
             jpeg_len,
             b64: b64.clone(),
+        };
+        guard.insert(key, CachedFrame {
+            seq: entry.seq,
+            captured_at: entry.captured_at,
+            monitor_id: entry.monitor_id,
+            monitor_name: entry.monitor_name.clone(),
+            width: entry.width,
+            height: entry.height,
+            jpeg_len: entry.jpeg_len,
+            b64: entry.b64.clone(),
         });
-        Ok((seq, w, h, jpeg_len, b64))
+        if actual_id != key {
+            guard.insert(actual_id, entry);
+        }
+        Ok((actual_id, actual_name, seq, w, h, jpeg_len, b64))
     }
 }
 
@@ -442,6 +466,8 @@ pub struct ViewerSession {
     pub local_addr: String,
     pub width: u32,
     pub height: u32,
+    pub monitor_id: u32,
+    pub monitor_name: String,
     pub connected_at: String,
     pub frames: u64,
     pub bytes: u64,
@@ -462,6 +488,8 @@ impl Default for ViewerSession {
             local_addr: String::new(),
             width: 0,
             height: 0,
+            monitor_id: 0,
+            monitor_name: String::new(),
             connected_at: String::new(),
             frames: 0,
             bytes: 0,
@@ -485,6 +513,10 @@ pub struct ServerHandle {
     /// Current encryption password (shared with the UI so the viewer
     /// handshake always matches what the user set).
     pub password: Arc<Mutex<String>>,
+    /// Default capture monitor ID (0 = primary monitor).
+    pub default_monitor: Arc<AtomicU32>,
+    /// Per-viewer capture monitor overrides (client_id -> monitor_id; 0/absent = follow default).
+    pub client_monitors: Arc<Mutex<HashMap<String, u32>>>,
     /// Actual TCP port bound by the listener (may differ from preferred when auto-switched).
     pub bound_port: u16,
     /// Set when the preferred port was already occupied and startup auto-switched.
@@ -515,6 +547,17 @@ impl ServerHandle {
     pub fn set_password(&self, password: &str) {
         let mut p = self.password.lock().unwrap();
         *p = password.to_string();
+    }
+    pub fn set_default_monitor(&self, monitor_id: u32) {
+        self.default_monitor.store(monitor_id, Ordering::Relaxed);
+    }
+    pub fn set_client_monitor(&self, client_id: &str, monitor_id: u32) {
+        let mut map = self.client_monitors.lock().unwrap();
+        if monitor_id == 0 {
+            map.remove(client_id);
+        } else {
+            map.insert(client_id.to_string(), monitor_id);
+        }
     }
 }
 
@@ -577,6 +620,8 @@ pub fn start_server_with_config(
     let discovery = Arc::new(AtomicU64::new(if initial_discovery { 1 } else { 0 }));
     let online = Arc::new(AtomicU64::new(if initial_online { 1 } else { 0 }));
     let require_password = Arc::new(AtomicU64::new(if initial_require_password { 1 } else { 0 }));
+    let default_monitor = Arc::new(AtomicU32::new(0));
+    let client_monitors: Arc<Mutex<HashMap<String, u32>>> = Arc::new(Mutex::new(HashMap::new()));
     {
         let mut s = shared.inner.lock().unwrap();
         s.running = true;
@@ -589,6 +634,8 @@ pub fn start_server_with_config(
         online: online.clone(),
         require_password: require_password.clone(),
         password: password.clone(),
+        default_monitor: default_monitor.clone(),
+        client_monitors: client_monitors.clone(),
         bound_port,
         auto_switched_from,
     };
@@ -612,6 +659,8 @@ pub fn start_server_with_config(
                         let broadcaster = broadcaster.clone();
                         let online = online.clone();
                         let require_password = require_password.clone();
+                        let default_monitor = default_monitor.clone();
+                        let client_monitors = client_monitors.clone();
                         thread::Builder::new()
                             .name("viewer-conn".into())
                             .spawn(move || {
@@ -624,6 +673,8 @@ pub fn start_server_with_config(
                                     stop,
                                     online,
                                     require_password,
+                                    default_monitor,
+                                    client_monitors,
                                 ) {
                                     eprintln!("viewer connection ended: {e}");
                                 }
@@ -736,6 +787,7 @@ fn check_stop_or_rx(
     last_rtt_ms: &mut f32,
     shared: &ServerShared,
     cid: &str,
+    client_monitors: &Mutex<HashMap<String, u32>>,
     guard: &mut SessionGuard,
 ) -> bool {
     if stop.load(Ordering::Relaxed) != 0 || online.load(Ordering::Relaxed) == 0 {
@@ -758,6 +810,14 @@ fn check_stop_or_rx(
             ReaderEvent::Eof(reason) => {
                 guard.reason = reason;
                 return true;
+            }
+            ReaderEvent::Msg(Message::SelectMonitor { monitor_id }) => {
+                let mut map = client_monitors.lock().unwrap();
+                if monitor_id == 0 {
+                    map.remove(cid);
+                } else {
+                    map.insert(cid.to_string(), monitor_id);
+                }
             }
             ReaderEvent::Msg(Message::Stats {
                 latency_ms,
@@ -787,6 +847,23 @@ fn check_stop_or_rx(
     false
 }
 
+fn resolve_target_monitor(
+    cid: &str,
+    client_monitors: &Mutex<HashMap<String, u32>>,
+    default_monitor: &AtomicU32,
+) -> Option<u32> {
+    if let Some(&m) = client_monitors.lock().unwrap().get(cid) {
+        if m > 0 {
+            return Some(m);
+        }
+    }
+    let def = default_monitor.load(Ordering::Relaxed);
+    if def > 0 {
+        return Some(def);
+    }
+    None
+}
+
 fn handle_connection(
     mut stream: TcpStream,
     addr: SocketAddr,
@@ -796,6 +873,8 @@ fn handle_connection(
     stop: Arc<AtomicU64>,
     online: Arc<AtomicU64>,
     require_password: Arc<AtomicU64>,
+    default_monitor: Arc<AtomicU32>,
+    client_monitors: Arc<Mutex<HashMap<String, u32>>>,
 ) -> Result<(), String> {
     // On Windows, accepted sockets inherit the listener's non-blocking mode;
     // switch to blocking with timeouts for the handshake.
@@ -821,13 +900,14 @@ fn handle_connection(
         .map_err(|e| format!("read hello: {e}"))?;
     let hello: Message =
         crate::protocol::decode(first.trim()).ok_or_else(|| "bad hello".to_string())?;
-    let (cid, desc, os) = match hello {
+    let (cid, desc, os, hello_monitor_id) = match hello {
         Message::Hello {
             client_id,
             description,
             os,
+            monitor_id,
             ..
-        } => (client_id, description, os),
+        } => (client_id, description, os, monitor_id),
         _ => return Err("expected hello".to_string()),
     };
 
@@ -890,14 +970,32 @@ fn handle_connection(
         &mut stream,
     )?;
 
-    // Session parameters.
-    let (w, h, fps) = session_geometry();
+    if let Some(req_mid) = hello_monitor_id.filter(|&m| m > 0) {
+        let mut map = client_monitors.lock().unwrap();
+        map.entry(cid.clone()).or_insert(req_mid);
+    }
+
+    // Session parameters including available host monitors (primary + extended).
+    let monitors = list_monitors();
+    let target_mid = resolve_target_monitor(&cid, &client_monitors, &default_monitor);
+    let active_mon = target_mid
+        .and_then(|id| monitors.iter().find(|m| m.id == id))
+        .or_else(|| monitors.iter().find(|m| m.is_primary))
+        .or_else(|| monitors.first());
+    let (mut active_mid, mut active_mname, w, h, fps) = if let Some(m) = active_mon {
+        (m.id, m.name.clone(), m.width, m.height, 30u32)
+    } else {
+        let (pw, ph, pfps) = session_geometry();
+        (0, "Primary".to_string(), pw, ph, pfps)
+    };
     write_line(
         &Message::Session {
             wall_index: None,
             width: w,
             height: h,
             fps,
+            monitor_id: if active_mid > 0 { Some(active_mid) } else { None },
+            monitors: monitors.clone(),
         },
         &mut stream,
     )?;
@@ -915,6 +1013,8 @@ fn handle_connection(
         v.local_addr = local_addr_str;
         v.width = w;
         v.height = h;
+        v.monitor_id = active_mid;
+        v.monitor_name = active_mname.clone();
         v.connected_at = connected_at.clone();
         v.frames = 0;
         v.bytes = 0;
@@ -997,16 +1097,35 @@ fn handle_connection(
             &mut last_rtt_ms,
             &shared,
             &cid,
+            &client_monitors,
             &mut guard,
         ) {
             break;
         }
 
+        let desired_mid = resolve_target_monitor(&cid, &client_monitors, &default_monitor);
         let frame_start = Instant::now();
-        let Ok((seq, fw, fh, jpeg_len, b64)) = broadcaster.next_frame(last_seq) else {
+        let Ok((cap_mid, cap_name, seq, fw, fh, jpeg_len, b64)) =
+            broadcaster.next_frame(desired_mid, last_seq)
+        else {
             thread::sleep(Duration::from_millis(100));
             continue;
         };
+        if cap_mid != active_mid {
+            active_mid = cap_mid;
+            active_mname = cap_name.clone();
+            let _ = write_line(
+                &Message::Session {
+                    wall_index: None,
+                    width: fw,
+                    height: fh,
+                    fps: 30,
+                    monitor_id: Some(active_mid),
+                    monitors: list_monitors(),
+                },
+                &mut stream,
+            );
+        }
         last_seq = seq;
 
         if check_stop_or_rx(
@@ -1018,6 +1137,7 @@ fn handle_connection(
             &mut last_rtt_ms,
             &shared,
             &cid,
+            &client_monitors,
             &mut guard,
         ) {
             break;
@@ -1068,6 +1188,8 @@ fn handle_connection(
             if let Some(v) = s.viewers.get_mut(&cid) {
                 v.width = fw;
                 v.height = fh;
+                v.monitor_id = active_mid;
+                v.monitor_name = active_mname.clone();
                 v.frames = frames_sent;
                 v.bytes = total_bytes;
                 v.bits_per_sec = current_bps;
@@ -1097,15 +1219,91 @@ fn session_geometry() -> (u32, u32, u32) {
     (w, h, 30)
 }
 
-/// Capture the primary monitor as an RGBA image (real screen capture via xcap).
-pub fn capture_primary() -> Result<image::RgbaImage, String> {
+/// List all captureable host monitors (primary first, then extended monitors
+/// ordered left-to-right, top-to-bottom).
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    let Ok(monitors) = xcap::Monitor::all() else {
+        return Vec::new();
+    };
+    let mut out: Vec<MonitorInfo> = monitors
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let id = m.id().unwrap_or((i + 1) as u32);
+            let raw_name = m.name().unwrap_or_default().trim().to_string();
+            let is_primary = m.is_primary().unwrap_or(false);
+            let name = if raw_name.is_empty() {
+                if is_primary {
+                    format!("Display {} (Primary)", i + 1)
+                } else {
+                    format!("Display {}", i + 1)
+                }
+            } else {
+                raw_name
+            };
+            let width = m.width().unwrap_or(1920);
+            let height = m.height().unwrap_or(1080);
+            let x = m.x().unwrap_or(0);
+            let y = m.y().unwrap_or(0);
+            MonitorInfo {
+                id,
+                name,
+                width,
+                height,
+                x,
+                y,
+                is_primary,
+            }
+        })
+        .collect();
+    out.sort_by_key(|m| (!m.is_primary, m.x, m.y, m.id));
+    out
+}
+
+/// Capture a specific monitor by `id` (or the primary monitor when `None` or missing).
+pub fn capture_monitor(monitor_id: Option<u32>) -> Result<(u32, String, image::RgbaImage), String> {
     let monitors = xcap::Monitor::all().map_err(|e| format!("monitors: {e}"))?;
-    let primary = monitors
-        .iter()
-        .find(|m| m.is_primary().unwrap_or(false))
+    let target = monitor_id
+        .filter(|&id| id > 0)
+        .and_then(|id| monitors.iter().find(|m| m.id().ok() == Some(id)))
+        .or_else(|| monitors.iter().find(|m| m.is_primary().unwrap_or(false)))
         .or_else(|| monitors.first())
         .ok_or_else(|| "no monitors".to_string())?;
-    primary.capture_image().map_err(|e| format!("capture: {e}"))
+    let id = target.id().unwrap_or(1);
+    let raw_name = target.name().unwrap_or_default().trim().to_string();
+    let name = if raw_name.is_empty() {
+        if target.is_primary().unwrap_or(false) {
+            "Primary Display".to_string()
+        } else {
+            format!("Display {id}")
+        }
+    } else {
+        raw_name
+    };
+    let img = target.capture_image().map_err(|e| format!("capture: {e}"))?;
+    Ok((id, name, img))
+}
+
+/// Capture a downscaled RGBA preview thumbnail for the console UI.
+pub fn capture_preview_rgba(
+    monitor_id: Option<u32>,
+    max_width: u32,
+) -> Result<(u32, String, u32, u32, Vec<u8>), String> {
+    let (id, name, img) = capture_monitor(monitor_id)?;
+    let (w, h) = (img.width(), img.height());
+    let out = if w > max_width && max_width > 0 {
+        let nh = ((h as u64 * max_width as u64) / w.max(1) as u64).max(1) as u32;
+        image::imageops::resize(&img, max_width, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let (pw, ph) = (out.width(), out.height());
+    Ok((id, name, pw, ph, out.into_raw()))
+}
+
+/// Capture the primary monitor as an RGBA image (real screen capture via xcap).
+pub fn capture_primary() -> Result<image::RgbaImage, String> {
+    capture_monitor(None).map(|(_, _, img)| img)
 }
 
 /// Resolve the primary monitor resolution (physical pixels).

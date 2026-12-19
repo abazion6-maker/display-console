@@ -30,6 +30,7 @@ fn main() {
             description: "Bad Auth Test".to_string(),
             os: "Windows".to_string(),
             version: backend::APP_VERSION.to_string(),
+            monitor_id: None,
         };
         bad.write_all(&display_console::protocol::encode(&hello))
             .unwrap();
@@ -69,6 +70,7 @@ fn main() {
         description: "Integration Test".to_string(),
         os: "Windows".to_string(),
         version: backend::APP_VERSION.to_string(),
+        monitor_id: None,
     };
     stream
         .write_all(&display_console::protocol::encode(&hello))
@@ -106,14 +108,18 @@ fn main() {
     let mut line = String::new();
     reader.read_line(&mut line).expect("read session");
     let session = display_console::protocol::decode(line.trim()).expect("decode session");
-    let (w, h, fps) = match session {
+    let (w, h, fps, monitors) = match session {
         Message::Session {
-            width, height, fps, ..
-        } => (width, height, fps),
+            width,
+            height,
+            fps,
+            monitors,
+            ..
+        } => (width, height, fps, monitors),
         _ => panic!("expected session, got {session:?}"),
     };
     assert!(w > 0 && h > 0, "bad session geometry {w}x{h}");
-    println!("session ok: {w}x{h} @ {fps} fps");
+    println!("session ok: {w}x{h} @ {fps} fps ({} monitor(s))", monitors.len());
 
     let mut frame_line = String::new();
     reader.read_line(&mut frame_line).expect("read frame");
