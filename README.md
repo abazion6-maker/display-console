@@ -3,7 +3,7 @@
 **HKM DISPLAY CONSOLE** is a multi-display streaming console and video wall studio built with Rust (`eframe`/`egui`), accompanied by **Display Viewer** clients for Windows desktops and Android phones, tablets, and Android/Smart TVs.
 
 - **Repository:** <https://github.com/abazion6-maker/display-console>
-- **Direct APK download:** <https://github.com/abazion6-maker/display-console/raw/main/android/dist/DisplayViewer-1.0.4.apk>
+- **Direct APK download:** <https://github.com/abazion6-maker/display-console/raw/main/android/dist/DisplayViewer-1.1.0.apk>
 - **Release notes:** [RELEASE_NOTES.md](RELEASE_NOTES.md) · **Version file:** [version.txt](version.txt)
 
 | Dashboard & Control | Connect Viewer | Display Viewer |
@@ -12,13 +12,13 @@
 
 ## Install the Android / Smart TV viewer (APK)
 
-1. Download **[android/dist/DisplayViewer-1.0.4.apk](android/dist/DisplayViewer-1.0.4.apk)** to your Android phone, tablet, Android TV, or Smart TV box.
-2. Open the file (or sideload with `adb install android/dist/DisplayViewer-1.0.4.apk`). If Android asks, allow "Install unknown apps" for the app you opened it with (Files/Chrome/Downloader), then choose **Install**.
+1. Download **[android/dist/DisplayViewer-1.1.0.apk](android/dist/DisplayViewer-1.1.0.apk)** to your Android phone, tablet, Android TV, or Smart TV box.
+2. Open the file (or sideload with `adb install android/dist/DisplayViewer-1.1.0.apk`). Allow "Install unknown apps" when prompted, then install **HKM Display Viewer** (future updates download and trigger installation directly inside the app).
 3. Connect the device to the **same Wi-Fi or Ethernet network** as the PC running **HKM DISPLAY CONSOLE**.
-4. On the PC, open **HKM DISPLAY CONSOLE** and keep **Sharing ON**. The IPv4 address, TCP port, and optional 8-character access code appear on the **Connect Viewer** page.
-5. Open **Display Viewer** (appears on both the standard launcher and the Android TV Leanback home row with its custom HKM banner). Click or press **OK** on **Scan for consoles** (or enter the PC's address and select **Use address**), enter the access code only if password protection is ON, and select **Connect**. Tap the video frame or press **OK / Menu / Play-Pause** on the TV remote to toggle the fullscreen control bar; **Back** disconnects.
+4. On the PC, open **HKM DISPLAY CONSOLE** and keep **Sharing ON**.
+5. Open **HKM Display Viewer** (standard launcher or Android TV Leanback row with its custom HKM banner). Press **Scan for consoles** (or enter the PC's IP), enter the access code if password protection is ON, and connect. Tap or press **OK / Menu / Play-Pause** to toggle the stream bar (latency profile, audio mute, disconnect); **Back** disconnects.
 
-Requirements: Android 7.0 (API 24) or newer (phones, tablets, Android TV / Smart TV). Package `com.displayconsole.viewer`, version `1.0.4`.
+Requirements: Android 7.0 (API 24) or newer (phones, tablets, Android TV / Smart TV). Package `com.displayconsole.viewer`, version `1.1.0` (`versionCode 6`).
 
 ## Run the desktop apps
 
@@ -75,7 +75,7 @@ python scripts\make_icons.py
 powershell -ExecutionPolicy Bypass -File scripts\build_apk.ps1 -Sdk "C:\path\to\android-sdk"
 ```
 
-Output: `android/dist/DisplayViewer-1.0.4.apk`, signed with `android/keystore/display-viewer.jks` (alias/password `displayviewer`; replace with your own private key for public store distribution).
+Output: `android/dist/DisplayViewer-1.1.0.apk`, signed with `android/keystore/display-viewer.jks` (alias/password `displayviewer`; replace with your own private key for public store distribution).
 
 ## Status & Verification
 

@@ -120,7 +120,7 @@ fn runtime_tab(ui: &mut Ui, state: &mut State) {
         let steps = [
             "1. Verify DebugView availability below.",
             "2. Switch Diagnostic Collection ON.",
-            "3. Reproduce the connection issue with Display Viewer.",
+            "3. Reproduce the connection issue with HKM Display Viewer.",
             "4. Switch Diagnostic Collection OFF.",
             "5. Click Save Diagnostic Bundle to export summary, logs and health checks.",
             "6. Compress the generated folder for inspection or support.",
@@ -371,7 +371,7 @@ fn security_tab(ui: &mut Ui) {
         }
         hint_text(
             ui,
-            "If Display Viewer cannot connect over LAN, allow HKM DISPLAY CONSOLE on TCP 29452 (or the active port shown in Connect Viewer) and UDP 29453 in Windows Firewall.",
+            "If HKM Display Viewer cannot connect over LAN, allow HKM DISPLAY CONSOLE on TCP 29452 (or the active port shown in Connect Viewer) and UDP 29453 in Windows Firewall.",
         );
     });
 }

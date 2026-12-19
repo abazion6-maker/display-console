@@ -20,17 +20,12 @@
         android:paddingTop="10dp"
         android:paddingBottom="10dp">
 
-        <FrameLayout
-            android:layout_width="36dp"
-            android:layout_height="36dp"
-            android:background="@drawable/bg_logo">
-            <ImageView
-                android:layout_width="24dp"
-                android:layout_height="24dp"
-                android:layout_gravity="center"
-                android:src="@drawable/ic_eye"
-                android:contentDescription="@string/app_name" />
-        </FrameLayout>
+        <ImageView
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:src="@drawable/hkm_brand_mark"
+            android:scaleType="fitCenter"
+            android:contentDescription="@string/app_name" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -140,6 +135,15 @@
                         android:layout_height="wrap_content"
                         android:text="Scan for consoles" />
 
+                    <Button
+                        android:id="@+id/checkUpdateButton"
+                        style="@style/ViewerButton.Action"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginLeft="8dp"
+                        android:layout_marginStart="8dp"
+                        android:text="Check updates" />
+
                     <ProgressBar
                         android:id="@+id/scanProgress"
                         android:layout_width="18dp"
@@ -157,6 +161,52 @@
                         android:text="Scanning..."
                         android:textColor="@color/text_muted"
                         android:textSize="12sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <!-- Auto-update card (shown when a newer APK release is found or downloading) -->
+                <LinearLayout
+                    android:id="@+id/updateBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="vertical"
+                    android:background="@drawable/bg_card"
+                    android:padding="11dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical">
+
+                        <TextView
+                            android:id="@+id/updateLabel"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Update available"
+                            android:textColor="@color/text_title"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/installUpdateButton"
+                            style="@style/ViewerButton.Accent.Small"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="Update now" />
+                    </LinearLayout>
+
+                    <ProgressBar
+                        android:id="@+id/updateProgress"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="6dp"
+                        android:layout_marginTop="8dp"
+                        android:max="100"
+                        android:progress="0"
                         android:visibility="gone" />
                 </LinearLayout>
 
@@ -439,10 +489,32 @@
                     android:gravity="center_vertical">
 
                     <Button
+                        android:id="@+id/streamProfileButton"
+                        style="@style/ViewerButton.Action"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:minHeight="34dp"
+                        android:text="Ultra-Low"
+                        android:textSize="11sp" />
+
+                    <Button
+                        android:id="@+id/streamAudioButton"
+                        style="@style/ViewerButton.Action"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:minHeight="34dp"
+                        android:layout_marginLeft="6dp"
+                        android:layout_marginStart="6dp"
+                        android:text="Audio: ON"
+                        android:textSize="11sp" />
+
+                    <Button
                         android:id="@+id/streamDisconnectButton"
                         style="@style/ViewerButton.Accent.Small"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:layout_marginLeft="8dp"
+                        android:layout_marginStart="8dp"
                         android:text="Disconnect" />
 
                     <TextView
@@ -450,7 +522,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginLeft="10dp"
                         android:layout_marginStart="10dp"
-                        android:text="Tap or press OK to toggle bar · Back disconnects"
+                        android:text="Tap / OK / Menu · Back disconnects"
                         android:textColor="@color/text_muted"
                         android:textSize="10.5sp" />
                 </LinearLayout>

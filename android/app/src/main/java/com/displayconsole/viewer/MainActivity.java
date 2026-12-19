@@ -6,13 +6,16 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.UiModeManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -28,6 +31,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -69,8 +73,13 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private ScrollView connectPanel;
     private TextView statusBanner;
     private Button scanButton;
+    private Button checkUpdateButton;
     private ProgressBar scanProgress;
     private TextView scanLabel;
+    private LinearLayout updateBar;
+    private TextView updateLabel;
+    private Button installUpdateButton;
+    private ProgressBar updateProgress;
     private EditText addressInput;
     private LinearLayout consolesContainer;
     private TextView emptyConsoles;
@@ -84,6 +93,8 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private LinearLayout streamOverlay;
     private TextView streamStatus;
     private TextView streamStats;
+    private Button streamProfileButton;
+    private Button streamAudioButton;
     private Button streamDisconnectButton;
 
     private ObjectAnimator pulseAnimator;
@@ -95,6 +106,14 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private final List<ViewerClient.ConsoleInfo> consoles = new ArrayList<>();
     private ViewerClient.ConsoleInfo selected;
     private ViewerClient client;
+    private UdpAudioPlayer audioPlayer;
+    private boolean audioEnabled = true;
+    private boolean audioActiveOnHost;
+    private boolean binaryModeActive;
+    private String latencyProfile = "ultra_low";
+    private ViewerClient.UpdateInfo pendingUpdate;
+    private boolean updateChecking;
+    private boolean updateDownloading;
     private boolean scanning;
     private volatile boolean streaming;
 
@@ -105,7 +124,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     private boolean decodeRunning;
     private final AtomicLong framesReceived = new AtomicLong();
     private final AtomicLong bytesReceived = new AtomicLong();
-    private int sessionFps = 30;
+    private int sessionFps = 60;
     private long lastUiStatsAt;
 
     @Override
@@ -123,8 +142,13 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         connectPanel = findViewById(R.id.connectPanel);
         statusBanner = findViewById(R.id.statusBanner);
         scanButton = findViewById(R.id.scanButton);
+        checkUpdateButton = findViewById(R.id.checkUpdateButton);
         scanProgress = findViewById(R.id.scanProgress);
         scanLabel = findViewById(R.id.scanLabel);
+        updateBar = findViewById(R.id.updateBar);
+        updateLabel = findViewById(R.id.updateLabel);
+        installUpdateButton = findViewById(R.id.installUpdateButton);
+        updateProgress = findViewById(R.id.updateProgress);
         addressInput = findViewById(R.id.addressInput);
         consolesContainer = findViewById(R.id.consolesContainer);
         emptyConsoles = findViewById(R.id.emptyConsoles);
@@ -138,6 +162,8 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         streamOverlay = findViewById(R.id.streamOverlay);
         streamStatus = findViewById(R.id.streamStatus);
         streamStats = findViewById(R.id.streamStats);
+        streamProfileButton = findViewById(R.id.streamProfileButton);
+        streamAudioButton = findViewById(R.id.streamAudioButton);
         streamDisconnectButton = findViewById(R.id.streamDisconnectButton);
 
         setHeaderPill(TEXT_MUTED, "Idle", false);
@@ -145,6 +171,18 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
 
         scanButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { scanConsoles(); }
+        });
+        checkUpdateButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { checkForAppUpdate(true); }
+        });
+        installUpdateButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { downloadAndInstallUpdate(); }
+        });
+        streamProfileButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cycleLatencyProfile(); }
+        });
+        streamAudioButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleAudio(); }
         });
         findViewById(R.id.useAddressButton).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { useManualAddress(); }
@@ -186,11 +224,16 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             scanButton.requestFocus();
         }
         scanConsoles();
+        checkForAppUpdate(false);
     }
 
     @Override
     protected void onDestroy() {
         stopPulse();
+        if (audioPlayer != null) {
+            audioPlayer.stop();
+            audioPlayer = null;
+        }
         if (client != null) client.stop();
         networkPool.shutdownNow();
         decodePool.shutdownNow();
@@ -214,7 +257,9 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                 return true;
             }
             if ((keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)
-                    && !streamDisconnectButton.hasFocus()) {
+                    && !streamDisconnectButton.hasFocus()
+                    && !streamProfileButton.hasFocus()
+                    && !streamAudioButton.hasFocus()) {
                 toggleOverlayAnimated();
                 return true;
             }
@@ -502,10 +547,159 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         });
     }
 
+    private String profileLabel(String code) {
+        if ("balanced".equals(code)) return "Balanced HD";
+        if ("sharp".equals(code)) return "Sharp Native";
+        return "Ultra-Low";
+    }
+
+    private void cycleLatencyProfile() {
+        if ("ultra_low".equals(latencyProfile)) latencyProfile = "balanced";
+        else if ("balanced".equals(latencyProfile)) latencyProfile = "sharp";
+        else latencyProfile = "ultra_low";
+        streamProfileButton.setText(profileLabel(latencyProfile));
+        if (client != null) client.sendLatencyProfile(latencyProfile);
+    }
+
+    private void toggleAudio() {
+        audioEnabled = !audioEnabled;
+        if (audioPlayer != null) audioPlayer.setMuted(!audioEnabled);
+        streamAudioButton.setText(audioEnabled ? (audioActiveOnHost ? "Audio: ON" : "Audio: Wait") : "Audio: Mute");
+        if (client != null) client.sendAudioToggle(audioEnabled);
+    }
+
+    private void checkForAppUpdate(final boolean userInitiated) {
+        if (updateChecking || updateDownloading) return;
+        updateChecking = true;
+        checkUpdateButton.setEnabled(false);
+        checkUpdateButton.setText("Checking...");
+        networkPool.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final ViewerClient.UpdateInfo info = ViewerClient.checkForUpdate(
+                            ViewerClient.DEFAULT_UPDATE_URL, ViewerClient.VERSION);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            updateChecking = false;
+                            checkUpdateButton.setEnabled(true);
+                            checkUpdateButton.setText("Check updates");
+                            if (info != null) {
+                                pendingUpdate = info;
+                                updateBar.setVisibility(View.VISIBLE);
+                                updateLabel.setText("Update v" + info.version + " ready (auto-download & install)");
+                                installUpdateButton.setText("Update v" + info.version);
+                                installUpdateButton.setEnabled(true);
+                                updateProgress.setVisibility(View.GONE);
+                                if (userInitiated) {
+                                    setBanner(STATE_IDLE, "HKM Display Viewer v" + info.version + " is available.");
+                                }
+                            } else {
+                                pendingUpdate = null;
+                                updateBar.setVisibility(View.GONE);
+                                if (userInitiated) {
+                                    setBanner(STATE_IDLE, "HKM Display Viewer v" + ViewerClient.VERSION + " is up to date.");
+                                }
+                            }
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            updateChecking = false;
+                            checkUpdateButton.setEnabled(true);
+                            checkUpdateButton.setText("Check updates");
+                            if (userInitiated) {
+                                setBanner(STATE_FAILED, "Update check failed: " + e.getMessage());
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void downloadAndInstallUpdate() {
+        if (updateDownloading || pendingUpdate == null) return;
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            try {
+                Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(perm);
+                setBanner(STATE_BUSY, "Allow 'Install unknown apps' for HKM Display Viewer, then press Update again.");
+            } catch (Exception e) {
+                setBanner(STATE_FAILED, "Enable unknown-app installs in Settings, then press Update again.");
+            }
+            return;
+        }
+        final ViewerClient.UpdateInfo info = pendingUpdate;
+        updateDownloading = true;
+        installUpdateButton.setEnabled(false);
+        updateProgress.setVisibility(View.VISIBLE);
+        updateProgress.setProgress(0);
+        updateLabel.setText("Downloading v" + info.version + "...");
+        final File dir = new File(getCacheDir(), "updates");
+        final String fileName = "HKM-DisplayViewer-" + info.version + ".apk";
+        final File dest = new File(dir, fileName);
+
+        networkPool.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    ViewerClient.downloadApk(info.apkUrl, dest, new ViewerClient.DownloadProgress() {
+                        @Override public void onProgress(final long downloaded, final long total) {
+                            runOnUiThread(new Runnable() {
+                                @Override public void run() {
+                                    if (total > 0) {
+                                        int pct = (int) Math.min(100, (downloaded * 100L) / total);
+                                        updateProgress.setProgress(pct);
+                                        updateLabel.setText("Downloading v" + info.version + " (" + pct + "%)");
+                                    } else {
+                                        updateLabel.setText(String.format(Locale.US, "Downloading v%s (%.1f MB)",
+                                                info.version, downloaded / 1048576.0));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            updateDownloading = false;
+                            installUpdateButton.setEnabled(true);
+                            updateProgress.setProgress(100);
+                            updateLabel.setText("Launching installer for v" + info.version + "...");
+                            try {
+                                Uri apkUri = UpdateFileProvider.uriFor(fileName);
+                                Intent install = new Intent(Intent.ACTION_VIEW);
+                                install.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                                install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(install);
+                            } catch (Exception e) {
+                                setBanner(STATE_FAILED, "Could not launch installer: " + e.getMessage());
+                            }
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            updateDownloading = false;
+                            installUpdateButton.setEnabled(true);
+                            updateProgress.setVisibility(View.GONE);
+                            updateLabel.setText("Download failed — tap Update to retry");
+                            setBanner(STATE_FAILED, "Update download failed: " + e.getMessage());
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     private void connect() {
         if (client != null) {
             client.stop();
             client = null;
+        }
+        if (audioPlayer != null) {
+            audioPlayer.stop();
+            audioPlayer = null;
         }
         if (selected == null) {
             setBanner(STATE_FAILED, "Select a console first, or type its address in Console address and tap Use address.");
@@ -522,18 +716,26 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
             pendingRttMs = 0.0;
             decodeRunning = false;
         }
-        sessionFps = 30;
+        sessionFps = 60;
         lastUiStatsAt = 0;
         streaming = true;
+        audioActiveOnHost = false;
+        binaryModeActive = false;
+        audioPlayer = new UdpAudioPlayer();
+        int audioPort = audioPlayer.start(!audioEnabled);
         setHeaderPill(WARN, "Connecting...", true);
         setBanner(STATE_BUSY, "Connecting to " + target.name + " (" + target.ip + ")...");
         final String deviceName = (Build.MANUFACTURER + " " + Build.MODEL).trim();
         ViewerClient c = new ViewerClient();
         client = c;
-        c.start(target.ip, target.port, password, deviceName, this);
+        c.start(target.ip, target.port, password, deviceName, audioPort, this);
     }
 
     private void disconnect(boolean userInitiated) {
+        if (audioPlayer != null) {
+            audioPlayer.stop();
+            audioPlayer = null;
+        }
         if (client != null) {
             client.stop();
             client = null;
@@ -565,6 +767,8 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         streamPanel.animate().alpha(1f).setDuration(220).start();
         streamWaiting.setVisibility(View.VISIBLE);
         streamOverlay.setVisibility(View.VISIBLE);
+        streamProfileButton.setText(profileLabel(latencyProfile));
+        streamAudioButton.setText(audioEnabled ? (audioActiveOnHost ? "Audio: ON" : "Audio: Wait") : "Audio: Mute");
         streamStatus.setText("Connected \u00B7 waiting for frames");
         streamStats.setText("0 frames \u00B7 0.0 MB \u00B7 0 ms");
         streamDisconnectButton.requestFocus();
@@ -592,6 +796,21 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     }
 
     @Override
+    public void onSession(final int fps, final boolean binaryMode, final boolean audioOn,
+                          int audioRate, int audioChannels, final String profile) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                sessionFps = fps > 0 ? fps : 60;
+                binaryModeActive = binaryMode;
+                audioActiveOnHost = audioOn;
+                if (profile != null && !profile.isEmpty()) latencyProfile = profile;
+                streamProfileButton.setText(profileLabel(latencyProfile));
+                streamAudioButton.setText(audioEnabled ? (audioActiveOnHost ? "Audio: ON" : "Audio: Wait") : "Audio: Mute");
+            }
+        });
+    }
+
+    @Override
     public void onFrame(byte[] jpeg, long seq, int fps, long frames, long bytes, double rttMs) {
         sessionFps = fps > 0 ? fps : 30;
         framesReceived.set(frames);
@@ -614,6 +833,9 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     }
 
     private void decodeLoop() {
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+        opts.inDither = false;
         while (true) {
             byte[] data;
             double rttMs;
@@ -626,7 +848,7 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
                 pendingJpeg = null;
                 rttMs = pendingRttMs;
             }
-            Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length);
+            Bitmap bmp = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
             if (bmp != null) {
                 final Bitmap frameBmp = bmp;
                 final double frameRtt = rttMs;
@@ -645,12 +867,13 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
         streamWaiting.setVisibility(View.GONE);
         setHeaderPill(ACCENT_BRIGHT, "Streaming", true);
         long now = System.currentTimeMillis();
-        if (now - lastUiStatsAt >= 120 || lastUiStatsAt == 0) {
+        if (now - lastUiStatsAt >= 150 || lastUiStatsAt == 0) {
             lastUiStatsAt = now;
             long frames = framesReceived.get();
             long bytes = bytesReceived.get();
             double mb = bytes / 1048576.0;
-            String status = "Streaming \u00B7 up to " + sessionFps + " fps";
+            String modeTag = binaryModeActive ? "BIN" : "JSON";
+            String status = "Streaming \u00B7 " + modeTag + " \u00B7 up to " + sessionFps + " fps";
             streamStatus.setText(status);
             streamStats.setText(String.format(Locale.US, "%d frames \u00B7 %.1f MB \u00B7 %.0f ms", frames, mb, rttMs));
             setBanner(STATE_STREAMING, status);
@@ -661,6 +884,10 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     public void onError(final String message) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
+                if (audioPlayer != null) {
+                    audioPlayer.stop();
+                    audioPlayer = null;
+                }
                 if (client == null && !streaming) return;
                 boolean wasStreaming = streaming;
                 streaming = false;
@@ -683,6 +910,10 @@ public class MainActivity extends Activity implements ViewerClient.Listener {
     public void onClosed(final String reason) {
         runOnUiThread(new Runnable() {
             @Override public void run() {
+                if (audioPlayer != null) {
+                    audioPlayer.stop();
+                    audioPlayer = null;
+                }
                 if (client == null && !streaming) return;
                 streaming = false;
                 client = null;

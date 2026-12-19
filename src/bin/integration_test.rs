@@ -31,6 +31,8 @@ fn main() {
             os: "Windows".to_string(),
             version: backend::APP_VERSION.to_string(),
             monitor_id: None,
+            binary_frames: false,
+            audio_port: 0,
         };
         bad.write_all(&display_console::protocol::encode(&hello))
             .unwrap();
@@ -71,6 +73,8 @@ fn main() {
         os: "Windows".to_string(),
         version: backend::APP_VERSION.to_string(),
         monitor_id: None,
+        binary_frames: false,
+        audio_port: 0,
     };
     stream
         .write_all(&display_console::protocol::encode(&hello))

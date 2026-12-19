@@ -666,6 +666,11 @@ pub struct State {
     pub preview_viewer_id: Option<String>,
     pub pending_monitor_updates: Vec<(String, u32)>,
 
+    // Ultra-low-latency video & live UDP audio streaming
+    pub latency_profile: crate::protocol::LatencyProfile,
+    pub audio_enabled: bool,
+    pub audio_capturing: bool,
+
     // Connections
     pub clients: Vec<Client>,
     pub selected_client: Option<String>,
@@ -779,6 +784,9 @@ impl State {
             preview_monitor_id: 0,
             preview_viewer_id: None,
             pending_monitor_updates: Vec::new(),
+            latency_profile: crate::protocol::LatencyProfile::UltraLow,
+            audio_enabled: true,
+            audio_capturing: false,
             clients: Vec::new(),
             selected_client: None,
             conn_filter: ConnFilter::Root,
@@ -869,6 +877,10 @@ impl State {
             .parse()
             .unwrap_or(0);
         self.preview_monitor_id = self.default_monitor_id;
+        self.latency_profile = crate::protocol::LatencyProfile::from_code(
+            &db.setting_get("latency_profile", "ultra_low"),
+        );
+        self.audio_enabled = db.setting_get("audio_enabled", "1") == "1";
 
         // Walls
         if let Ok(walls) = db.walls_load() {
@@ -999,7 +1011,7 @@ impl State {
         let mut out = String::with_capacity(512);
         let _ = write!(
             out,
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.server_on as u8,
             self.auto_start as u8,
             self.encryption_enabled as u8,
@@ -1012,6 +1024,8 @@ impl State {
             self.videowall_enabled as u8,
             self.tour_done as u8,
             self.default_monitor_id,
+            self.latency_profile.code(),
+            self.audio_enabled as u8,
         );
         for w in self.walls.values() {
             let _ = write!(out, ";w{}:{}x{}@{}", w.index, w.width, w.height, w.fps);
@@ -1102,6 +1116,8 @@ impl State {
         )?;
         db.setting_set("tour_done", if self.tour_done { "1" } else { "0" })?;
         db.setting_set("default_monitor_id", &self.default_monitor_id.to_string())?;
+        db.setting_set("latency_profile", self.latency_profile.code())?;
+        db.setting_set("audio_enabled", if self.audio_enabled { "1" } else { "0" })?;
         db.setting_set("server_name", &crate::backend::hostname())?;
         db.setting_set("server_ip", &crate::backend::primary_ipv4())?;
 

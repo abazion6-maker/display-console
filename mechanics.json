@@ -1,7 +1,7 @@
 {
   "product": "HKM DISPLAY CONSOLE",
-  "companion": "Display Viewer",
-  "version": "1.0.4",
+  "companion": "HKM Display Viewer",
+  "version": "1.1.0",
   "android_package": "com.displayconsole.viewer",
   "protocol": {
     "name": "display-console-1",
@@ -125,10 +125,10 @@
       "stack": "Rust + eframe/egui 0.31.1"
     },
     {
-      "name": "Display Viewer (Android & Smart TV)",
+      "name": "HKM Display Viewer (Android & Smart TV)",
       "entry": "android/app/src/main/java/com/displayconsole/viewer/MainActivity.java",
-      "stack": "Java (no third-party dependencies), minSdk 24, targetSdk 34, Android TV Leanback + D-pad",
-      "artifact": "android/dist/DisplayViewer-1.0.4.apk"
+      "stack": "Java (no third-party dependencies), minSdk 24, targetSdk 34, binary JPEG, low-latency UDP AudioTrack, in-app APK auto-updater, Android TV Leanback + D-pad",
+      "artifact": "android/dist/DisplayViewer-1.1.0.apk"
     },
     {
       "name": "HkmVirtualDisplay",

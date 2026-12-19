@@ -1,8 +1,9 @@
 //! Display Viewer: async discovery, manual :port support, off-thread JPEG decoding,
 //! interactive stream overlay and HKM Blue UI.
 
+use crate::audio::UdpAudioReceiver;
 use crate::backend;
-use crate::protocol::{Message, MonitorInfo};
+use crate::protocol::{BinaryPacket, LatencyProfile, Message, MonitorInfo};
 use eframe::egui;
 use egui::{Align2, Color32, CornerRadius, Frame, Id, Margin, RichText, Sense, Stroke};
 use std::io::{BufRead, BufReader, Write};
@@ -12,6 +13,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+enum ViewerCmd {
+    SelectMonitor(u32),
+    SetAudio(bool),
+    SetLatencyProfile(LatencyProfile),
+}
+
+enum ViewerUpdateEvent {
+    Checked(Result<Option<backend::UpdateInfo>, String>),
+    Progress { downloaded: u64, total: u64, label: String },
+    Ready(PathBuf),
+    Error(String),
+}
 
 #[derive(Clone, Debug)]
 struct DiscoveredServer {
@@ -50,7 +64,7 @@ struct StreamFrame {
 enum StreamEvent {
     Decoded(DecodedFrame),
     Stage(ConnState, String, u32),
-    SessionMeta(Option<u32>, Vec<MonitorInfo>),
+    SessionMeta(Option<u32>, Vec<MonitorInfo>, bool, LatencyProfile),
     Failed(String),
     Finished(String),
 }
@@ -58,6 +72,7 @@ enum StreamEvent {
 pub struct ViewerApp {
     ctx: Option<egui::Context>,
     shot: Option<ShotState>,
+    brand_tex: Option<egui::TextureHandle>,
     // discovery
     servers: Vec<DiscoveredServer>,
     scanning: bool,
@@ -71,7 +86,7 @@ pub struct ViewerApp {
     status: String,
     // stream
     rx: Option<Receiver<StreamEvent>>,
-    cmd_tx: Option<Sender<u32>>,
+    cmd_tx: Option<Sender<ViewerCmd>>,
     stop: Option<Arc<AtomicBool>>,
     texture: Option<egui::TextureHandle>,
     frame_w: u32,
@@ -84,6 +99,21 @@ pub struct ViewerApp {
     show_overlay: bool,
     monitors: Vec<MonitorInfo>,
     active_monitor_id: Option<u32>,
+    // audio & latency
+    audio_enabled: bool,
+    audio_active_on_host: bool,
+    latency_profile: LatencyProfile,
+    // auto-update
+    update_url: String,
+    update_rx: Option<Receiver<ViewerUpdateEvent>>,
+    update_checked: bool,
+    update_checking: bool,
+    update_available: Option<backend::UpdateInfo>,
+    update_downloading: bool,
+    update_progress: f32,
+    update_label: String,
+    update_error: Option<String>,
+    update_should_close: bool,
 }
 
 struct ShotState {
@@ -109,6 +139,11 @@ impl ViewerApp {
                 requested: false,
                 written: false,
             }),
+            brand_tex: Some(cc.egui_ctx.load_texture(
+                "hkm-viewer-brand",
+                crate::theme::hkm_header_color_image(),
+                egui::TextureOptions::LINEAR,
+            )),
             servers: Vec::new(),
             scanning: false,
             scan_rx: None,
@@ -124,7 +159,7 @@ impl ViewerApp {
             texture: None,
             frame_w: 0,
             frame_h: 0,
-            fps: 30,
+            fps: 60,
             frames_received: 0,
             bytes_received: 0,
             last_frame_at: None,
@@ -132,6 +167,22 @@ impl ViewerApp {
             show_overlay: true,
             monitors: Vec::new(),
             active_monitor_id: None,
+            audio_enabled: true,
+            audio_active_on_host: false,
+            latency_profile: LatencyProfile::UltraLow,
+            update_url: std::env::var("HKM_UPDATE_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| backend::DEFAULT_UPDATE_URL.to_string()),
+            update_rx: None,
+            update_checked: false,
+            update_checking: false,
+            update_available: None,
+            update_downloading: false,
+            update_progress: 0.0,
+            update_label: String::new(),
+            update_error: None,
+            update_should_close: false,
         };
         if let Some(addr) = auto_connect {
             app.manual_addr = addr;
@@ -145,7 +196,140 @@ impl ViewerApp {
         } else if let Some(pw) = auto_password {
             app.password = pw;
         }
+        if app.shot.is_none() {
+            app.start_update_check();
+        }
         app
+    }
+
+    fn start_update_check(&mut self) {
+        if self.update_checking || self.update_downloading {
+            return;
+        }
+        self.update_checking = true;
+        self.update_error = None;
+        let (tx, rx) = channel();
+        self.update_rx = Some(rx);
+        let url = self.update_url.clone();
+        std::thread::Builder::new()
+            .name("viewer-update-check".into())
+            .spawn(move || {
+                let res = backend::update_check(&url, backend::APP_VERSION);
+                let _ = tx.send(ViewerUpdateEvent::Checked(res));
+            })
+            .ok();
+    }
+
+    fn start_update_install(&mut self) {
+        if self.update_downloading {
+            return;
+        }
+        let Some(info) = self.update_available.clone() else {
+            return;
+        };
+        let Some(url) = info.viewer_asset_url else {
+            self.update_error = Some("No viewer binary URL in release.".to_string());
+            return;
+        };
+        let version = info.version;
+        self.update_downloading = true;
+        self.update_progress = 0.0;
+        self.update_label = format!("Downloading v{version}...");
+        self.update_error = None;
+        let (tx, rx) = channel();
+        self.update_rx = Some(rx);
+        std::thread::Builder::new()
+            .name("viewer-update-dl".into())
+            .spawn(move || {
+                let dir = std::env::temp_dir().join("hkm-display-viewer-update");
+                let dest = dir.join(format!("display-viewer-{version}.exe"));
+                let tx_prog = tx.clone();
+                match backend::download_file_with_progress(&url, &dest, true, move |d, t| {
+                    let label = if t > 0 {
+                        let pct = (d as f64 / t as f64 * 100.0).min(100.0);
+                        format!("Downloading v{version} ({pct:.0}%)")
+                    } else {
+                        format!("Downloading v{version} ({:.1} MB)", d as f64 / 1_048_576.0)
+                    };
+                    let _ = tx_prog.send(ViewerUpdateEvent::Progress {
+                        downloaded: d,
+                        total: t,
+                        label,
+                    });
+                }) {
+                    Ok(_) => {
+                        let _ = tx.send(ViewerUpdateEvent::Ready(dest));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(ViewerUpdateEvent::Error(e));
+                    }
+                }
+            })
+            .ok();
+    }
+
+    fn poll_updates(&mut self) {
+        let mut events = Vec::new();
+        if let Some(rx) = &self.update_rx {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                ViewerUpdateEvent::Checked(Ok(Some(info))) => {
+                    self.update_checking = false;
+                    self.update_checked = true;
+                    self.update_rx = None;
+                    self.status = format!(
+                        "Update v{} available — click Install v{} in the footer.",
+                        info.version, info.version
+                    );
+                    self.update_available = Some(info);
+                }
+                ViewerUpdateEvent::Checked(Ok(None)) => {
+                    self.update_checking = false;
+                    self.update_checked = true;
+                    self.update_rx = None;
+                    self.update_available = None;
+                }
+                ViewerUpdateEvent::Checked(Err(e)) => {
+                    self.update_checking = false;
+                    self.update_checked = true;
+                    self.update_rx = None;
+                    self.update_error = Some(e);
+                }
+                ViewerUpdateEvent::Progress {
+                    downloaded,
+                    total,
+                    label,
+                } => {
+                    self.update_progress = if total > 0 {
+                        (downloaded as f32 / total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    self.update_label = label;
+                }
+                ViewerUpdateEvent::Ready(path) => {
+                    self.update_downloading = false;
+                    self.update_rx = None;
+                    match backend::launch_self_updater(&path, None, "apply_hkm_viewer_update.cmd") {
+                        Ok(()) => {
+                            self.update_should_close = true;
+                        }
+                        Err(e) => {
+                            self.update_error = Some(e);
+                        }
+                    }
+                }
+                ViewerUpdateEvent::Error(e) => {
+                    self.update_downloading = false;
+                    self.update_rx = None;
+                    self.update_error = Some(e);
+                }
+            }
+        }
     }
 
     fn start_scan(&mut self) {
@@ -291,8 +475,9 @@ impl ViewerApp {
         self.show_overlay = true;
 
         let password = self.password.clone();
+        let initial_audio = self.audio_enabled;
         let (tx, rx) = channel::<StreamEvent>();
-        let (cmd_tx, cmd_rx) = channel::<u32>();
+        let (cmd_tx, cmd_rx) = channel::<ViewerCmd>();
         self.rx = Some(rx);
         self.cmd_tx = Some(cmd_tx);
         let stop = Arc::new(AtomicBool::new(false));
@@ -304,7 +489,7 @@ impl ViewerApp {
             .name("viewer-stream".into())
             .spawn(move || {
                 let tx_done = tx.clone();
-                match run_stream(addr, port, &password, tx, cmd_rx, stop) {
+                match run_stream(addr, port, &password, initial_audio, tx, cmd_rx, stop) {
                     Ok(reason) => {
                         let _ = tx_done.send(StreamEvent::Finished(reason));
                     }
@@ -373,11 +558,13 @@ impl ViewerApp {
                     }
                     self.status = msg;
                 }
-                StreamEvent::SessionMeta(mid, mons) => {
+                StreamEvent::SessionMeta(mid, mons, audio_on, profile) => {
                     self.active_monitor_id = mid;
                     if !mons.is_empty() {
                         self.monitors = mons;
                     }
+                    self.audio_active_on_host = audio_on;
+                    self.latency_profile = profile;
                 }
                 StreamEvent::Failed(msg) => {
                     self.state = ConnState::Failed;
@@ -458,33 +645,26 @@ impl ViewerApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), Sense::hover());
-                    let p = ui.painter();
-                    p.rect_filled(
-                        rect,
-                        CornerRadius::same(9),
-                        crate::theme::HEADER_BG_DARK,
-                    );
-                    p.rect_stroke(
-                        rect,
-                        CornerRadius::same(9),
-                        Stroke::new(1.2_f32, crate::theme::ACCENT_BRIGHT),
-                        egui::StrokeKind::Inside,
-                    );
-                    let c = rect.center();
-                    p.circle_stroke(c, 8.0, Stroke::new(1.6_f32, Color32::WHITE));
-                    p.circle_filled(c, 2.5, crate::theme::ACCENT_BRIGHT);
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
+                    if let Some(tex) = &self.brand_tex {
+                        ui.painter().image(
+                            tex.id(),
+                            rect,
+                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                            Color32::WHITE,
+                        );
+                    }
 
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Display Viewer")
+                            RichText::new("HKM Display Viewer")
                                 .size(18.0)
                                 .strong()
                                 .color(Color32::WHITE),
                         );
                         ui.label(
-                            RichText::new("Companion screen for HKM DISPLAY CONSOLE")
+                            RichText::new("HKM DISPLAY CONSOLE · Ultra-low-latency screen & audio")
                                 .size(11.0)
                                 .color(crate::theme::TEXT_TITLE),
                         );
@@ -525,21 +705,66 @@ impl ViewerApp {
             });
 
         egui::TopBottomPanel::bottom("viewer_footer")
-            .exact_height(30.0)
+            .exact_height(42.0)
             .frame(
                 Frame::NONE
                     .fill(crate::theme::BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(14, 5))
+                    .inner_margin(Margin::symmetric(14, 7))
                     .stroke(Stroke::new(1.0_f32, crate::theme::BORDER_SOFT)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
+                        RichText::new(format!("HKM v{}", backend::APP_VERSION))
+                            .size(10.5)
+                            .strong()
+                            .color(crate::theme::TEXT_TITLE),
+                    );
+                    ui.label(RichText::new("·").color(crate::theme::TEXT_MUTED));
+                    ui.label(
                         RichText::new(&self.status)
-                            .size(11.5)
+                            .size(11.0)
                             .color(crate::theme::TEXT_SECONDARY),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.update_downloading {
+                            ui.add(
+                                egui::ProgressBar::new(self.update_progress)
+                                    .desired_width(96.0)
+                                    .fill(crate::theme::ACCENT),
+                            );
+                            ui.label(
+                                RichText::new(&self.update_label)
+                                    .size(10.5)
+                                    .color(crate::theme::ACCENT_BRIGHT),
+                            );
+                        } else if let Some(info) = self.update_available.clone() {
+                            if crate::widgets::accent_button(
+                                ui,
+                                &format!("Install v{}", info.version),
+                            )
+                            .on_hover_text("Auto-downloads and installs the latest HKM Display Viewer, then restarts")
+                            .clicked()
+                            {
+                                self.start_update_install();
+                            }
+                            if self.update_error.is_some()
+                                && crate::widgets::action_button(ui, "Release").clicked()
+                            {
+                                let url = info.release_url;
+                                std::thread::spawn(move || {
+                                    let _ = webbrowser::open(&url);
+                                });
+                            }
+                        } else if self.update_checking {
+                            ui.label(
+                                RichText::new("Checking updates...")
+                                    .size(10.5)
+                                    .color(crate::theme::ACCENT_BRIGHT),
+                            );
+                        } else if crate::widgets::action_button(ui, "Check updates").clicked() {
+                            self.start_update_check();
+                        }
                         ui.label(
                             RichText::new(format!(
                                 "{} frames · {:.1} MB · {:.0} ms",
@@ -590,12 +815,14 @@ impl ViewerApp {
                     if self.show_overlay {
                         let mut disconnect_now = false;
                         let mut select_mon: Option<u32> = None;
+                        let mut toggle_audio: Option<bool> = None;
+                        let mut pick_profile: Option<LatencyProfile> = None;
                         egui::Area::new(Id::new("stream_overlay"))
                             .order(egui::Order::Foreground)
                             .anchor(Align2::CENTER_BOTTOM, [0.0, -40.0])
                             .show(ctx, |ui| {
                                 Frame::NONE
-                                    .fill(Color32::from_rgba_unmultiplied(7, 13, 24, 224))
+                                    .fill(Color32::from_rgba_unmultiplied(7, 13, 24, 228))
                                     .stroke(Stroke::new(1.0_f32, crate::theme::BORDER))
                                     .corner_radius(CornerRadius::same(10))
                                     .inner_margin(Margin::symmetric(14, 8))
@@ -608,18 +835,17 @@ impl ViewerApp {
                                             );
                                             ui.label(
                                                 RichText::new(format!(
-                                                    "{}x{} · {} frames · {:.1} MB · {:.0} ms",
+                                                    "{}x{} · {} fps · {:.0} ms",
                                                     self.frame_w,
                                                     self.frame_h,
-                                                    self.frames_received,
-                                                    self.bytes_received as f64 / 1_048_576.0,
+                                                    self.fps,
                                                     self.latency_ms
                                                 ))
                                                 .size(11.5)
                                                 .color(crate::theme::TEXT_PRIMARY),
                                             );
                                             if self.monitors.len() > 1 {
-                                                ui.add_space(6.0);
+                                                ui.add_space(4.0);
                                                 for (idx, m) in self.monitors.iter().enumerate() {
                                                     let sel = self.active_monitor_id == Some(m.id);
                                                     let tag = if m.is_primary { "P" } else { "E" };
@@ -635,22 +861,55 @@ impl ViewerApp {
                                                     }
                                                 }
                                             }
-                                            ui.add_space(8.0);
+                                            ui.add_space(4.0);
+                                            let next_prof = match self.latency_profile {
+                                                LatencyProfile::UltraLow => LatencyProfile::Balanced,
+                                                LatencyProfile::Balanced => LatencyProfile::Sharp,
+                                                LatencyProfile::Sharp => LatencyProfile::UltraLow,
+                                            };
+                                            if crate::widgets::tab_button(
+                                                ui,
+                                                self.latency_profile.short_label(),
+                                                self.latency_profile == LatencyProfile::UltraLow,
+                                            )
+                                            .on_hover_text("Click to cycle video latency profile")
+                                            .clicked()
+                                            {
+                                                pick_profile = Some(next_prof);
+                                            }
+                                            let audio_lbl = if self.audio_enabled {
+                                                if self.audio_active_on_host { "Audio: ON" } else { "Audio: Wait" }
+                                            } else {
+                                                "Audio: Muted"
+                                            };
+                                            if crate::widgets::tab_button(ui, audio_lbl, self.audio_enabled)
+                                                .clicked()
+                                            {
+                                                toggle_audio = Some(!self.audio_enabled);
+                                            }
+                                            ui.add_space(4.0);
                                             if crate::widgets::danger_button(ui, "Disconnect").clicked() {
                                                 disconnect_now = true;
                                             }
-                                            ui.label(
-                                                RichText::new("Click screen to toggle bar")
-                                                    .size(10.5)
-                                                    .color(crate::theme::TEXT_MUTED),
-                                            );
                                         });
                                     });
                             });
                         if let Some(mid) = select_mon {
                             if let Some(cmd_tx) = &self.cmd_tx {
-                                let _ = cmd_tx.send(mid);
+                                let _ = cmd_tx.send(ViewerCmd::SelectMonitor(mid));
                                 self.active_monitor_id = Some(mid);
+                            }
+                        }
+                        if let Some(on) = toggle_audio {
+                            self.audio_enabled = on;
+                            if let Some(cmd_tx) = &self.cmd_tx {
+                                let _ = cmd_tx.send(ViewerCmd::SetAudio(on));
+                            }
+                        }
+                        if let Some(p) = pick_profile {
+                            self.latency_profile = p;
+                            if let Some(cmd_tx) = &self.cmd_tx {
+                                let _ = cmd_tx.send(ViewerCmd::SetLatencyProfile(p));
                             }
                         }
                         if disconnect_now {
@@ -875,6 +1134,12 @@ impl ViewerApp {
 impl eframe::App for ViewerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_scan();
+        self.poll_updates();
+        if self.update_should_close {
+            self.update_should_close = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if !self.scanning
             && self.servers.is_empty()
             && self.last_scan.elapsed() > Duration::from_secs(6)
@@ -887,10 +1152,10 @@ impl eframe::App for ViewerApp {
 
         if self.shot.is_some() {
             ctx.request_repaint();
-        } else if matches!(self.state, ConnState::Streaming) || self.scanning {
-            ctx.request_repaint_after(Duration::from_millis(33));
+        } else if matches!(self.state, ConnState::Streaming) || self.scanning || self.update_downloading {
+            ctx.request_repaint_after(Duration::from_millis(16));
         } else {
-            ctx.request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -1000,10 +1265,14 @@ fn run_stream(
     addr: IpAddr,
     port: u16,
     password: &str,
+    initial_audio: bool,
     tx: std::sync::mpsc::Sender<StreamEvent>,
-    cmd_rx: Receiver<u32>,
+    cmd_rx: Receiver<ViewerCmd>,
     stop: Arc<AtomicBool>,
 ) -> Result<String, String> {
+    let mut audio_rx = UdpAudioReceiver::start(!initial_audio).ok();
+    let audio_port = audio_rx.as_ref().map(|a| a.local_port()).unwrap_or(0);
+
     let sock_addr = SocketAddr::new(addr, port);
     let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_secs(5)).map_err(|e| {
         format!(
@@ -1021,10 +1290,10 @@ fn run_stream(
     let _ = tx.send(StreamEvent::Stage(
         ConnState::WaitingChallenge,
         format!("Reached {addr}:{port}. Waiting for HKM DISPLAY CONSOLE..."),
-        30,
+        60,
     ));
 
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut reader = BufReader::with_capacity(65536, stream.try_clone().map_err(|e| e.to_string())?);
     let client_id = uuid::Uuid::new_v4().simple().to_string();
     let description = backend::hostname();
 
@@ -1035,6 +1304,8 @@ fn run_stream(
         os: std::env::consts::OS.to_string(),
         version: backend::APP_VERSION.to_string(),
         monitor_id: None,
+        binary_frames: true,
+        audio_port,
     };
     stream
         .write_all(&crate::protocol::encode(&hello))
@@ -1059,7 +1330,7 @@ fn run_stream(
     let _ = tx.send(StreamEvent::Stage(
         ConnState::WaitingAuth,
         format!("Found {server_name} (v{server_version}). Signing in..."),
-        30,
+        60,
     ));
 
     let proof = backend::proof(&salt, password);
@@ -1086,17 +1357,21 @@ fn run_stream(
         .map_err(|e| format!("session: {e}"))?;
     let session =
         crate::protocol::decode(line.trim()).ok_or_else(|| "bad session".to_string())?;
-    let fps = match session {
+    let (fps, binary_mode) = match session {
         Message::Session {
             fps,
             monitor_id,
             monitors,
+            binary_frames,
+            audio_enabled,
+            latency_profile,
             ..
         } => {
-            let _ = tx.send(StreamEvent::SessionMeta(monitor_id, monitors));
-            fps.max(1)
+            let prof = LatencyProfile::from_code(&latency_profile);
+            let _ = tx.send(StreamEvent::SessionMeta(monitor_id, monitors, audio_enabled, prof));
+            (fps.max(1), binary_frames)
         }
-        _ => 30,
+        _ => (30, false),
     };
     let _ = tx.send(StreamEvent::Stage(
         ConnState::Connecting,
@@ -1150,6 +1425,15 @@ fn run_stream(
         })
         .ok();
 
+    let send_ctrl = |s: &mut TcpStream, msg: &Message| {
+        if binary_mode {
+            let _ = crate::protocol::write_binary_json(s, msg);
+        } else {
+            let _ = s.write_all(&crate::protocol::encode(msg));
+            let _ = s.flush();
+        }
+    };
+
     let mut seq_expected: Option<u64> = None;
     let mut frames_received = 0u64;
     let mut bytes_received = 0u64;
@@ -1157,101 +1441,179 @@ fn run_stream(
 
     loop {
         if stop.load(Ordering::Relaxed) {
-            let _ = stream.write_all(&crate::protocol::encode(&Message::Bye {
-                reason: "viewer closed".to_string(),
-            }));
-            let _ = stream.flush();
+            send_ctrl(
+                &mut stream,
+                &Message::Bye {
+                    reason: "viewer closed".to_string(),
+                },
+            );
             close_reason = "Disconnected.".to_string();
             break;
         }
-        while let Ok(mid) = cmd_rx.try_recv() {
-            let _ = stream.write_all(&crate::protocol::encode(&Message::SelectMonitor {
-                monitor_id: mid,
-            }));
-            let _ = stream.flush();
-            seq_expected = None;
-        }
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
-                continue;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                ViewerCmd::SelectMonitor(mid) => {
+                    send_ctrl(&mut stream, &Message::SelectMonitor { monitor_id: mid });
+                    seq_expected = None;
+                }
+                ViewerCmd::SetAudio(on) => {
+                    if let Some(a) = audio_rx.as_ref() {
+                        a.set_muted(!on);
+                    }
+                    send_ctrl(&mut stream, &Message::SetAudio { enabled: on });
+                }
+                ViewerCmd::SetLatencyProfile(prof) => {
+                    send_ctrl(
+                        &mut stream,
+                        &Message::SetLatencyProfile {
+                            profile: prof.code().to_string(),
+                        },
+                    );
+                }
             }
-            Err(_) => break,
         }
-        let Some(msg) = crate::protocol::decode(line.trim()) else {
+
+        let evt = if binary_mode {
+            match crate::protocol::read_binary_packet(&mut reader) {
+                Ok(None) => break,
+                Ok(Some(BinaryPacket::Video { seq, rtt_ms, jpeg })) => {
+                    Some((Some((seq, rtt_ms, jpeg)), None))
+                }
+                Ok(Some(BinaryPacket::Json(msg))) => Some((None, Some(msg))),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        } else {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => crate::protocol::decode(line.trim()).map(|m| (None, Some(m))),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        };
+
+        let Some((video, json_msg)) = evt else {
             continue;
         };
-        match msg {
-            Message::Session {
-                fps,
-                monitor_id,
-                monitors,
-                ..
-            } => {
-                seq_expected = None;
-                let _ = tx.send(StreamEvent::SessionMeta(monitor_id, monitors));
-                let _ = tx.send(StreamEvent::Stage(
-                    ConnState::Streaming,
-                    format!("Switched screen · up to {} fps", fps.max(1)),
-                    fps.max(1),
-                ));
+
+        if let Some((seq, rtt_ms, jpeg)) = video {
+            if let Some(expected) = seq_expected {
+                if seq < expected {
+                    continue;
+                }
             }
-            Message::Frame {
-                seq,
-                jpeg_b64,
-                rtt_ms,
-            } => {
-                if let Some(expected) = seq_expected {
-                    if seq < expected {
-                        continue;
-                    }
-                }
-                seq_expected = Some(seq);
-                let jpeg = backend::base64_decode(&jpeg_b64);
-                let jpeg_len = jpeg.len() as u64;
-                frames_received += 1;
-                bytes_received += jpeg_len;
-
-                {
-                    let (lock, cv) = &*slot;
-                    let mut guard = lock.lock().unwrap();
-                    *guard = Some(StreamFrame {
-                        jpeg,
-                        rtt_ms,
-                        arrived_at: Instant::now(),
-                    });
-                    cv.notify_one();
-                }
-
-                let _ = stream.write_all(&crate::protocol::encode(&Message::Stats {
+            seq_expected = Some(seq);
+            let jpeg_len = jpeg.len() as u64;
+            frames_received += 1;
+            bytes_received += jpeg_len;
+            {
+                let (lock, cv) = &*slot;
+                let mut guard = lock.lock().unwrap();
+                *guard = Some(StreamFrame {
+                    jpeg,
+                    rtt_ms,
+                    arrived_at: Instant::now(),
+                });
+                cv.notify_one();
+            }
+            send_ctrl(
+                &mut stream,
+                &Message::Stats {
                     client_id: client_id.clone(),
                     frames_received,
                     bytes_received,
                     latency_ms: rtt_ms,
                     ack_seq: seq,
-                }));
-                let _ = stream.flush();
-            }
-            Message::Bye { reason } => {
-                if !reason.is_empty() {
-                    close_reason = reason;
+                },
+            );
+            continue;
+        }
+
+        if let Some(msg) = json_msg {
+            match msg {
+                Message::Session {
+                    fps,
+                    monitor_id,
+                    monitors,
+                    audio_enabled,
+                    latency_profile,
+                    ..
+                } => {
+                    seq_expected = None;
+                    let prof = LatencyProfile::from_code(&latency_profile);
+                    let _ = tx.send(StreamEvent::SessionMeta(monitor_id, monitors, audio_enabled, prof));
+                    let _ = tx.send(StreamEvent::Stage(
+                        ConnState::Streaming,
+                        format!("Switched screen · up to {} fps", fps.max(1)),
+                        fps.max(1),
+                    ));
                 }
-                break;
-            }
-            Message::Error { message } => {
-                stop.store(true, Ordering::Relaxed);
-                slot.1.notify_all();
-                if let Some(dh) = decode_handle {
-                    let _ = dh.join();
+                Message::Frame {
+                    seq,
+                    jpeg_b64,
+                    rtt_ms,
+                } => {
+                    if let Some(expected) = seq_expected {
+                        if seq < expected {
+                            continue;
+                        }
+                    }
+                    seq_expected = Some(seq);
+                    let jpeg = backend::base64_decode(&jpeg_b64);
+                    let jpeg_len = jpeg.len() as u64;
+                    frames_received += 1;
+                    bytes_received += jpeg_len;
+                    {
+                        let (lock, cv) = &*slot;
+                        let mut guard = lock.lock().unwrap();
+                        *guard = Some(StreamFrame {
+                            jpeg,
+                            rtt_ms,
+                            arrived_at: Instant::now(),
+                        });
+                        cv.notify_one();
+                    }
+                    send_ctrl(
+                        &mut stream,
+                        &Message::Stats {
+                            client_id: client_id.clone(),
+                            frames_received,
+                            bytes_received,
+                            latency_ms: rtt_ms,
+                            ack_seq: seq,
+                        },
+                    );
                 }
-                return Err(message);
+                Message::Bye { reason } => {
+                    if !reason.is_empty() {
+                        close_reason = reason;
+                    }
+                    break;
+                }
+                Message::Error { message } => {
+                    stop.store(true, Ordering::Relaxed);
+                    slot.1.notify_all();
+                    if let Some(dh) = decode_handle {
+                        let _ = dh.join();
+                    }
+                    if let Some(mut a) = audio_rx.take() {
+                        a.stop();
+                    }
+                    return Err(message);
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
@@ -1259,6 +1621,9 @@ fn run_stream(
     slot.1.notify_all();
     if let Some(dh) = decode_handle {
         let _ = dh.join();
+    }
+    if let Some(mut a) = audio_rx.take() {
+        a.stop();
     }
     Ok(close_reason)
 }

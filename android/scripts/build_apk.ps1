@@ -4,8 +4,8 @@
 param(
     [string]$Sdk = "",
     [string]$OutDir = "",
-    [string]$Version = "1.0.4",
-    [int]$VersionCode = 5
+    [string]$Version = "1.1.0",
+    [int]$VersionCode = 6
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,8 +68,10 @@ Set-Content -Path $sourcesFile -Value ($sources | ForEach-Object { '"' + ($_ -re
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "==> Dexing (d8)"
-$classFiles = Get-ChildItem $classes -Recurse -Filter *.class | ForEach-Object { $_.FullName }
-& $d8 --release --lib $androidJar --min-api 24 --output $dex @classFiles
+$classesJar = Join-Path $build "classes.jar"
+& jar --create --file $classesJar -C $classes .
+if ($LASTEXITCODE -ne 0) { throw "jar create failed" }
+& $d8 --release --lib $androidJar --min-api 24 --output $dex $classesJar
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 Write-Host "==> Packaging APK"
@@ -83,7 +85,7 @@ $ks = Join-Path $ksDir "display-viewer.jks"
 if (-not (Test-Path $ks)) {
     Write-Host "==> Creating signing key (keystore/display-viewer.jks, password: displayviewer)"
     New-Item -ItemType Directory -Force -Path $ksDir | Out-Null
-    & keytool -genkeypair -keystore $ks -storetype PKCS12 -alias displayviewer -keyalg RSA -keysize 2048 -validity 10000 -storepass displayviewer -keypass displayviewer -dname "CN=Display Viewer, OU=HKM Display Console, O=HKM Display Console, C=US" -noprompt
+    & keytool -genkeypair -keystore $ks -storetype PKCS12 -alias displayviewer -keyalg RSA -keysize 2048 -validity 10000 -storepass displayviewer -keypass displayviewer -dname "CN=HKM Display Viewer, OU=HKM Display Console, O=HKM Display Console, C=US" -noprompt
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
 

@@ -71,6 +71,10 @@ public final class ProtocolTest {
         check("127.0.0.1".equals(a2.ip) && a2.port == 28272, "URL with port");
         ViewerClient.ConsoleInfo a3 = ViewerClient.fromManualAddress("localhost", 29452);
         check(a3.port == 29452 && a3.ip != null && !a3.ip.isEmpty(), "hostname lookup");
+        check(ViewerClient.isNewerVersion("1.2.0", "1.1.0"), "semver newer minor");
+        check(ViewerClient.isNewerVersion("v1.1.1", "1.1.0"), "semver newer patch with v");
+        check(!ViewerClient.isNewerVersion("1.1.0", "1.1.0"), "semver equal");
+        check(!ViewerClient.isNewerVersion("1.0.9", "1.1.0"), "semver older");
 
         String live = null;
         boolean doDiscover = false;
@@ -109,12 +113,17 @@ public final class ProtocolTest {
         final AtomicReference<String> error = new AtomicReference<>();
         final AtomicReference<byte[]> firstJpeg = new AtomicReference<>();
         final AtomicReference<String> stageLog = new AtomicReference<>("");
+        final AtomicReference<Boolean> gotBinary = new AtomicReference<>(Boolean.FALSE);
         final long startedAt = System.currentTimeMillis();
         ViewerClient client = new ViewerClient();
-        client.start(host, port, password, "JVM Protocol Test", new ViewerClient.Listener() {
+        client.start(host, port, password, "JVM Protocol Test", 0, new ViewerClient.Listener() {
             @Override public void onStage(String stage, String message) {
                 stageLog.set(stageLog.get() + "[" + stage + "] " + message + "\n");
                 System.out.println("  stage " + stage + " (+" + (System.currentTimeMillis() - startedAt) + "ms): " + message);
+            }
+            @Override public void onSession(int fps, boolean binaryMode, boolean audioEnabled, int audioRate, int audioChannels, String profile) {
+                gotBinary.set(binaryMode);
+                System.out.println("  session fps=" + fps + " binary=" + binaryMode + " audio=" + audioEnabled + " rate=" + audioRate + " ch=" + audioChannels + " profile=" + profile);
             }
             @Override public void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived, double rttMs) {
                 if (firstJpeg.get() == null) firstJpeg.set(jpeg);
@@ -129,6 +138,7 @@ public final class ProtocolTest {
         client.stop();
         check(finished, "live: handshake and " + wantFrames + " frame(s) within 45s");
         check(error.get() == null, "live: no error (" + error.get() + ")");
+        check(gotBinary.get(), "live: binary video framing negotiated");
         check(frames.get() >= wantFrames, "live: received " + frames.get() + " frame(s)");
         byte[] jpeg = firstJpeg.get();
         check(jpeg != null && jpeg.length > 1000 && (jpeg[0] & 0xFF) == 0xFF && (jpeg[1] & 0xFF) == 0xD8,
@@ -141,8 +151,9 @@ public final class ProtocolTest {
         final CountDownLatch done = new CountDownLatch(1);
         final AtomicReference<String> error = new AtomicReference<>();
         ViewerClient client = new ViewerClient();
-        client.start(host, port, "WRONG999", "JVM Protocol Test", new ViewerClient.Listener() {
+        client.start(host, port, "WRONG999", "JVM Protocol Test", 0, new ViewerClient.Listener() {
             @Override public void onStage(String stage, String message) { }
+            @Override public void onSession(int fps, boolean binaryMode, boolean audioEnabled, int audioRate, int audioChannels, String profile) { }
             @Override public void onFrame(byte[] jpeg, long seq, int fps, long framesReceived, long bytesReceived, double rttMs) { }
             @Override public void onError(String message) { error.set(message); done.countDown(); }
             @Override public void onClosed(String reason) { error.set("closed: " + reason); done.countDown(); }

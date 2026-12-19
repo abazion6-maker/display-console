@@ -24,7 +24,7 @@ pub fn connection_details_text(state: &State) -> String {
          Port: {port} (TCP)\n\
          Password: {password}\n\
          Server: {}\n\
-         Viewer app: Display Viewer (display-viewer)",
+         Viewer app: HKM Display Viewer (display-viewer)",
         if state.effective_server_running() {
             "ON"
         } else {
@@ -59,19 +59,19 @@ pub fn open_viewer_app(state: &mut State) {
         {
             Ok(_) => {
                 state.notice = Some(Notice::ok(format!(
-                    "Display Viewer is opening for port {}. Click Scan for consoles, pick this PC, then Connect.",
+                    "HKM Display Viewer is opening for port {}. Click Scan for consoles, pick this PC, then Connect.",
                     active_tcp_port()
                 )));
             }
             Err(e) => {
                 state.notice = Some(Notice::error(format!(
-                    "Could not open Display Viewer: {e}"
+                    "Could not open HKM Display Viewer: {e}"
                 )));
             }
         },
         None => {
             state.notice = Some(Notice::error(
-                "Display Viewer was not found next to the console app. Build the project (or copy display-viewer next to display-console), then try again.",
+                "HKM Display Viewer was not found next to the console app. Build the project (or copy display-viewer next to display-console), then try again.",
             ));
         }
     }
@@ -81,7 +81,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
     page_title(
         ui,
         "Connect Viewer",
-        "Pair desktop or Android Display Viewer clients with HKM DISPLAY CONSOLE",
+        "Pair desktop, Android, or Smart TV HKM Display Viewer clients with HKM DISPLAY CONSOLE",
     );
 
     let port = active_tcp_port();
@@ -108,7 +108,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
                 flow_box(
                     ui,
                     "VIEWER CLIENT",
-                    "Display Viewer",
+                    "HKM Display Viewer",
                     &format!(
                         "Auto-discover on UDP {} or enter IP",
                         crate::protocol::DISCOVERY_PORT
@@ -138,7 +138,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
             flow_box(
                 ui,
                 "VIEWER CLIENT",
-                "Display Viewer",
+                "HKM Display Viewer",
                 &format!(
                     "Auto-discover on UDP {} or enter IP",
                     crate::protocol::DISCOVERY_PORT
@@ -249,7 +249,7 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
                 ui.ctx().copy_text(connection_details_text(state));
                 state.notice = Some(Notice::ok("Connection details copied to the clipboard."));
             }
-            if action_button(ui, "Launch Display Viewer").clicked() {
+            if action_button(ui, "Launch HKM Display Viewer").clicked() {
                 open_viewer_app(state);
             }
             if action_button(ui, "Replay guided tour").clicked() {
@@ -270,14 +270,14 @@ pub fn ui(ui: &mut Ui, state: &mut State) {
         step_row(
             ui,
             2,
-            "Open Display Viewer on your target device",
-            "Use Display Viewer on Windows or DisplayViewer-1.0.0.apk on Android 7.0+ connected to the same Wi-Fi/LAN.",
+            "Open HKM Display Viewer on your target device",
+            "Use HKM Display Viewer on Windows or DisplayViewer-1.1.0.apk on Android 7.0+ / Smart TV connected to the same Wi-Fi/LAN.",
         );
         step_row(
             ui,
             3,
             "Select this workstation or enter IP",
-            "Click Scan for consoles in Display Viewer, or enter the primary IP address above (127.0.0.1 on the same PC).",
+            "Click Scan for consoles in HKM Display Viewer, or enter the primary IP address above (127.0.0.1 on the same PC).",
         );
         step_row_last(
             ui,

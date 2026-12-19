@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Display Viewer</string>
-    <string name="app_subtitle">Companion screen for HKM DISPLAY CONSOLE</string>
+    <string name="app_name">HKM Display Viewer</string>
+    <string name="app_subtitle">HKM DISPLAY CONSOLE · Ultra-low-latency screen &amp; audio</string>
     <string name="title_connecting">Connecting\u2026</string>
     <string name="title_streaming">Streaming</string>
     <string name="title_idle">Idle</string>

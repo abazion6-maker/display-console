@@ -6,6 +6,7 @@
 //! authenticates with an optional 8-character access code, and renders the
 //! streamed desktop frames in real time.
 
+mod audio;
 mod backend;
 mod protocol;
 mod theme;
@@ -60,8 +61,9 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([980.0, 640.0])
         .with_min_inner_size([440.0, 340.0])
-        .with_title("Display Viewer — HKM DISPLAY CONSOLE")
-        .with_app_id("display-viewer");
+        .with_title("HKM Display Viewer — HKM DISPLAY CONSOLE")
+        .with_app_id("hkm-display-viewer")
+        .with_icon(std::sync::Arc::new(theme::hkm_window_icon()));
 
     if shot_mode {
         viewport = viewport.with_active(false);
@@ -80,7 +82,7 @@ fn main() -> eframe::Result<()> {
     let connect = opts.connect.clone();
     let password = opts.password.clone();
     eframe::run_native(
-        "Display Viewer",
+        "HKM Display Viewer",
         options,
         Box::new(move |cc| {
             Ok(Box::new(ViewerApp::new(

@@ -35,6 +35,21 @@ pub const CLIENT_DISCONNECTED_FILL: Color32 = Color32::from_rgb(51, 65, 85); // 
 pub const FOOTER_LIT: Color32 = Color32::from_rgb(56, 189, 248); // #38BDF8
 pub const FOOTER_DIM: Color32 = Color32::from_rgb(71, 85, 105); // #475569
 
+/// Unified 64x64 HKM brand icon for desktop OS window/taskbar chrome.
+pub fn hkm_window_icon() -> egui::IconData {
+    egui::IconData {
+        rgba: include_bytes!("../assets/hkm_icon_64.rgba").to_vec(),
+        width: 64,
+        height: 64,
+    }
+}
+
+/// Unified 128x128 HKM brand logo texture for desktop app headers.
+pub fn hkm_header_color_image() -> egui::ColorImage {
+    let raw = include_bytes!("../assets/hkm_icon_128.rgba");
+    egui::ColorImage::from_rgba_unmultiplied([128, 128], raw)
+}
+
 pub fn setup_style(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
     visuals.window_fill = BG_CARD;

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod backend;
 mod db;
 mod model;
@@ -10,7 +11,7 @@ mod widgets;
 
 use eframe::egui;
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Pos2, Rect, RichText,
+    Align, Align2, Color32, CornerRadius, Frame, Id, Layout, Margin, Pos2, Rect, RichText,
     Sense, Stroke, Ui, Vec2,
 };
 use model::*;
@@ -374,11 +375,11 @@ impl ConsoleApp {
             });
 
         egui::TopBottomPanel::bottom("hkm_telemetry_bar")
-            .exact_height(32.0)
+            .exact_height(42.0)
             .frame(
                 Frame::NONE
                     .fill(BG_SIDEBAR)
-                    .inner_margin(Margin::symmetric(14, 5))
+                    .inner_margin(Margin::symmetric(14, 7))
                     .stroke(Stroke::new(1.0_f32, BORDER_SOFT)),
             )
             .show(ctx, |ui| {
@@ -542,49 +543,39 @@ impl ConsoleApp {
 }
 
 fn paint_hkm_logo(ui: &mut Ui, size: f32, active: bool) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(size, size), Sense::hover());
-    let p = ui.painter();
-    let c = rect.center();
-
-    p.rect_filled(rect, CornerRadius::same(10), HEADER_BG_DARK);
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(10),
-        Stroke::new(
-            1.4_f32,
-            if active { ACCENT_BRIGHT } else { BORDER_SOFT },
-        ),
-        egui::StrokeKind::Inside,
-    );
-
-    // Animated broadcast wave arc inside emblem
-    let t = ui.input(|i| i.time) as f32;
-    let ring_alpha = if active {
-        (110.0 + 90.0 * (t * 2.5).sin().abs()) as u8
+    let key = Id::new("hkm_brand_tex");
+    let existing = ui
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(key).map(|h| h.id()));
+    let tex_id = if let Some(id) = existing {
+        id
     } else {
-        80
-    };
-    let screen = Rect::from_center_size(c + Vec2::new(-2.5, 0.0), Vec2::new(size * 0.44, size * 0.34));
-    p.rect_stroke(
-        screen,
-        CornerRadius::same(2),
-        Stroke::new(1.6_f32, Color32::WHITE),
-        egui::StrokeKind::Inside,
-    );
-    let arc_c = Pos2::new(screen.right() + 3.0, c.y);
-    for step in 0..2 {
-        let r = 3.5 + step as f32 * 3.5;
-        let a = Color32::from_rgba_unmultiplied(56, 189, 248, ring_alpha);
-        p.line_segment(
-            [arc_c + Vec2::new(0.0, -r), arc_c + Vec2::new(2.2, 0.0)],
-            Stroke::new(1.5_f32, a),
+        let h = ui.ctx().load_texture(
+            "hkm-brand-logo",
+            hkm_header_color_image(),
+            egui::TextureOptions::LINEAR,
         );
-        p.line_segment(
-            [arc_c + Vec2::new(2.2, 0.0), arc_c + Vec2::new(0.0, r)],
-            Stroke::new(1.5_f32, a),
+        let id = h.id();
+        ui.ctx().data_mut(|d| d.insert_temp(key, h));
+        id
+    };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(size, size), Sense::hover());
+    ui.painter().image(
+        tex_id,
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    if active {
+        let t = ui.input(|i| i.time) as f32;
+        let alpha = (70.0 + 75.0 * (t * 2.4).sin().abs()) as u8;
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            CornerRadius::same(11),
+            Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(56, 189, 248, alpha)),
+            egui::StrokeKind::Outside,
         );
     }
-    let _ = FontId::default();
 }
 
 impl eframe::App for ConsoleApp {
@@ -598,6 +589,9 @@ impl eframe::App for ConsoleApp {
                 self.state.effective_server_running() && self.state.lan_enabled,
             );
             server.set_default_monitor(self.state.default_monitor_id);
+            server.set_latency_profile(self.state.latency_profile);
+            server.set_audio_enabled(self.state.audio_enabled);
+            self.state.audio_capturing = server.audio_capturing();
             for (cid, mid) in std::mem::take(&mut self.state.pending_monitor_updates) {
                 server.set_client_monitor(&cid, mid);
             }
@@ -736,7 +730,8 @@ fn main() -> eframe::Result<()> {
         .with_inner_size(size)
         .with_min_inner_size([540.0, 440.0])
         .with_title("HKM DISPLAY CONSOLE")
-        .with_app_id("hkm-display-console");
+        .with_app_id("hkm-display-console")
+        .with_icon(std::sync::Arc::new(hkm_window_icon()));
 
     if shot_mode {
         viewport = viewport.with_active(false);

@@ -15,7 +15,7 @@ struct TourStep {
 }
 
 const CONTROL_BULLETS: &[&str] = &[
-    "Sharing ON listens for Display Viewers over TCP (default port 29452, auto-fallback if busy)",
+    "Sharing ON listens for HKM Display Viewers over TCP (default port 29452, auto-fallback if busy)",
     "Password protection uses an 8-character hex code with SHA-256 verification",
     "Timeout timers and SQLite snapshot export sit directly below",
 ];
@@ -43,10 +43,10 @@ fn step_info(step: usize) -> TourStep {
         0 => TourStep {
             eyebrow: "WELCOME TO HKM",
             title: "Share this desktop on any screen",
-            body: "HKM DISPLAY CONSOLE streams this PC's desktop to Display Viewer apps on laptops, tablets and Android phones over your local network.",
+            body: "HKM DISPLAY CONSOLE streams this PC's desktop and live system audio to HKM Display Viewer apps on laptops, tablets, Android phones, and Smart TVs over your local network.",
             bullets: &[
                 "Control sharing state, SHA-256 access codes and timeout rules",
-                "Pair desktop or Android Display Viewers in seconds",
+                "Pair desktop, Android, or Smart TV HKM Display Viewers in seconds",
                 "Organize multi-screen Video Walls and inspect live telemetry",
             ],
             note: None,
@@ -60,8 +60,8 @@ fn step_info(step: usize) -> TourStep {
         },
         2 => TourStep {
             eyebrow: "CONNECT VIEWER",
-            title: "Pair Display Viewer clients",
-            body: "Open Connect Viewer any time to view your workstation's IPv4 address, port and access code, or launch the local Display Viewer directly.",
+            title: "Pair HKM Display Viewer clients",
+            body: "Open Connect Viewer any time to view your workstation's IPv4 address, port and access code, or launch the local HKM Display Viewer directly.",
             bullets: &[],
             note: None,
         },
@@ -313,7 +313,7 @@ fn draw_card(
                     if accent_button(ui, "Copy pairing details").clicked() {
                         *action = Some(TourAction::Copy);
                     }
-                    if action_button(ui, "Launch Display Viewer").clicked() {
+                    if action_button(ui, "Launch HKM Display Viewer").clicked() {
                         *action = Some(TourAction::OpenViewer);
                     }
                 });
@@ -322,7 +322,7 @@ fn draw_card(
         ui.add(
             Label::new(
                 RichText::new(
-                    "In Display Viewer: click Scan for consoles and select this PC, or enter the address above and click Connect.",
+                    "In HKM Display Viewer: click Scan for consoles and select this PC, or enter the address above and click Connect.",
                 )
                 .size(11.5)
                 .color(TEXT_SECONDARY),

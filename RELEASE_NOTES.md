@@ -1,45 +1,43 @@
-# HKM DISPLAY CONSOLE v1.0.4 — Release Notes
+# HKM DISPLAY CONSOLE v1.1.0 — Release Notes
 
-Release date: **2026-12-19** · Version manifest: [`version.txt`](version.txt) · Android / Smart TV APK: [`android/dist/DisplayViewer-1.0.4.apk`](android/dist/DisplayViewer-1.0.4.apk)
+Release date: **2026-12-19** · Version manifest: [`version.txt`](version.txt) · Android / Smart TV APK: [`android/dist/DisplayViewer-1.1.0.apk`](android/dist/DisplayViewer-1.1.0.apk)
 
-## What's New in v1.0.4 — Android / Smart TV Compatibility
+## What's New in v1.1.0
 
-- **Android TV / Leanback Launcher Support**:
-  - Added `android.intent.category.LEANBACK_LAUNCHER` so **Display Viewer** appears directly on Android TV / Google TV / Smart TV home screens.
-  - Marked `android.software.leanback`, `android.hardware.touchscreen`, `android.hardware.faketouch`, and `android.hardware.wifi` as `required="false"` so one APK installs cleanly on phones, tablets, touchless TV boxes, and Ethernet-connected Smart TVs.
-  - Generated and bundled a `320x180` HKM Cobalt Blue Leanback TV banner (`android/app/src/main/res/drawable-xhdpi/tv_banner.png`).
-  - Added `keyboard` to `configChanges` so hardware/remote input does not restart the activity.
-- **TV Remote & D-Pad Navigation**:
-  - Added crisp sky-blue focus borders (`state_focused` selectors) on primary buttons (`btn_accent.xml`, `btn_action.xml`), text inputs (`bg_input.xml`), and discovered console rows (`2dp` `#38BDF8` outline).
-  - Automatically focuses **Scan for consoles** on TV devices (`UI_MODE_TYPE_TELEVISION`) and marks `ViewerButton` / `streamImage` focusable.
-  - Mapped remote keys during streaming: `DPAD_CENTER` / `ENTER` / `MENU` / `MEDIA_PLAY_PAUSE` toggle the control bar and focus **Disconnect** when visible; `Back` disconnects.
-- **Fullscreen Immersive Streaming & UI Polish**:
-  - Hides `headerBar` and enables sticky immersive fullscreen flags on the TV/phone while streaming, then restores the header bar cleanly on disconnect, error, or activity close.
-  - Fixed a leftover green subtitle color (`#C4E6CC`) in `activity_main.xml` to `@color/text_title` (`#BFDBFE`).
+- **Ultra-Low-Latency Binary Video Streaming (`binary_frames: true`)**:
+  - Modern desktop, Android, and Smart TV viewers automatically negotiate a compact binary envelope (`[0x01][len][json]` for control, `[0x02][len][seq:u64][rtt*100:u32][raw JPEG]` for video), eliminating Base64 encoding/decoding and JSON frame parsing overhead.
+  - Added three live-switchable latency profiles (**Ultra-Low 720p · 60 fps**, **Balanced HD 1080p · 60 fps**, and **Sharp Native Full res · 30 fps**) persisted in SQLite and switchable on the fly from both the console and viewers.
+  - Added reusable RGB scratch buffers, nearest-neighbor downscaling for 60 fps modes, fast sampled FNV-1a unchanged-frame caching, instant RTT timestamp matching on the `viewer-rx` thread, and Android `RGB_565` bitmap decoding.
+  - Measured live loopback result (`ProtocolTest` against `v1.1.0`): payload dropped from **`555,203 B`** (v1.0.4 JSON/Base64) to **`80,643–80,856 B`** (~9× smaller on the wire) and RTT dropped from **`563–566 ms`** to **`1–10 ms`**.
+  - Legacy JSON viewers remain 100% backward compatible (`integration_test` passed).
+- **Live System Audio Streaming (`WASAPI loopback -> 48 kHz stereo UDP`)**:
+  - Pure Windows COM **WASAPI loopback** capture (`src/audio.rs`) streams 5 ms (240-frame, 960 B PCM16) `HKMA`-headed UDP datagrams directly to subscribed viewers (zero extra Rust crates).
+  - Desktop **HKM Display Viewer** plays audio through a bounded low-latency `winmm.dll` `waveOut` ring buffer (drops oldest excess instead of building latency); Android / Smart TV plays through `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY` on API 26+).
+  - Mute/unmute toggles on both **HKM DISPLAY CONSOLE** (**VIDEO LATENCY & LIVE AUDIO** card) and viewer stream overlays.
+- **Auto-Update for ALL Viewers (No Manual Reinstallation)**:
+  - **Desktop HKM Display Viewer**: auto-checks `version.txt` + GitHub Releases API on launch (and via **Check updates**), downloads `display-viewer.exe` with live progress, verifies PE `MZ` magic, and spawns detached `apply_hkm_viewer_update.cmd` to replace itself and relaunch cleanly.
+  - **Android / Smart TV HKM Display Viewer**: auto-checks on launch (plus TV-focusable **Check updates** button), downloads `DisplayViewer-X.Y.Z.apk` to private cache with live progress, verifies ZIP/APK `PK\x03\x04` magic bytes, requests unknown-sources install permission on Android 8+ if needed, and launches the system package installer via a zero-dependency `UpdateFileProvider` (`REQUEST_INSTALL_PACKAGES`).
+- **Unified HKM Branding & System Icon Set**:
+  - Generated one cohesive dual-display broadcast **HKM** icon (`scripts/make_hkm_icon.py`) and deployed it everywhere: multi-res Windows `.ico` embedded into both `display-console.exe` and `display-viewer.exe` via `build.rs` + `rc.exe`, OS window/taskbar icons (`hkm_icon_64.rgba`), desktop header badges (`hkm_icon_128.rgba`), Android mipmaps (`ic_launcher.png` + `ic_launcher_round.png`), Android header badge (`hkm_brand_mark.png`), and updated `320x180` Android TV Leanback banner (`tv_banner.png`).
+  - Renamed viewer branding consistently to **`HKM Display Viewer`** across desktop windows, Android/TV app label, TV banner, and all console UI panels/tour.
 
-## Included from v1.0.3
+## Previous Highlights (v1.0.0–v1.0.4)
 
-- **Option 2 — Native Windows Virtual Display Driver (`driver/`)**: UMDF 2 / `IddCx 1.4` Indirect Display Driver (`HkmVirtualDisplay.dll`, `HkmVirtualDisplay.inf`, `hkmvirtualdisplay.cat`, `HkmVirtualDisplayDev.cer`) creating 1–4 virtual extended monitors directly in **Windows Settings -> System -> Display**, plus the **Virtual Display Driver (Extended Screen)** control card on **Dashboard & Control**.
-- **Auto-Download & Auto-Install Updates**: Clicking **Install vX.Y.Z** in the footer automatically streams `display-console.exe` (and `display-viewer.exe` when present) from GitHub Releases with a live progress bar, validates the PE `MZ` header, launches `apply_hkm_update.cmd` to swap EXEs with `.bak` backups, and restarts **HKM DISPLAY CONSOLE**.
-
-## Previous Highlights (v1.0.0–v1.0.2)
-
-- Rebranded **HKM DISPLAY CONSOLE** Cobalt & Midnight Slate Blue UI with custom animations and live **Screen & Viewer Preview** window.
-- Dedicated `TCP 29452` / `UDP 29453` ports with automatic free-port fallback (`bind_with_fallback`).
-- Per-monitor `FrameBroadcaster`, persistent SQLite WAL database (`monitor_id`, `history`, `walls`), and desktop **Display Viewer** live `S1P`/`S2E`/... screen switcher.
+- Android / Smart TV Leanback compatibility (`LEANBACK_LAUNCHER`, optional hardware features, D-pad focus rings, sticky immersive fullscreen).
+- Option 2 native Windows UMDF 2 / `IddCx 1.4` Virtual Display Driver (`HkmVirtualDisplay.dll`, `.inf`, `.cat`, dev-signed).
+- Console auto-download/auto-install self-updater (`apply_hkm_update.cmd`).
+- Dedicated `TCP 29452` / `UDP 29453` with automatic free-port fallback, live **Screen & Viewer Preview**, and per-monitor switching.
 
 ## Artifacts & Checksums
 
 | Artifact | Size | SHA-256 |
 | --- | --- | --- |
-| `android/dist/DisplayViewer-1.0.4.apk` | 116,305 bytes | `E03E09534E563F6FE6D0836314619FB9DB22CEDBB07D0A4EA98774EADBB9377C` |
-| `display-console.exe` | 10,403,328 bytes | `2382C48090E12595DEC9C2278A7A93BDAD51E5FF9D85C85D1D33A21BD2CD8832` |
-| `display-viewer.exe` | 6,134,784 bytes | `DCB093B249989C6E215BFF0CE6EEA8DDFB163B7D7D9789DE772A2BB610295658` |
-| `driver/dist/HkmVirtualDisplay.dll` | 32,144 bytes | `3BCB47BE18B3FEC04CEBE2CD37855103F74FD9EF3E3CAB33512F36A98A928244` |
-| `driver/dist/hkmvirtualdisplay.cat` | 2,517 bytes | `2CCD02A553B3C20326FB56214D212BD1F620934EFD2837AE7FC2669689DEE136` |
+| `android/dist/DisplayViewer-1.1.0.apk` | 268,378 bytes | `4C462F39D351BC11C9BA0D314C090AF48915AEF15B3EE4E12E785BC250DD3295` |
+| `display-console.exe` | 10,652,672 bytes | `0ED54D910AC8B3DA247B231D6ED27D6EE2737C52F24405564873435F076A7C89` |
+| `display-viewer.exe` | 7,897,088 bytes | `AB3C3FF461CC026F0F0F7FA593410DA65CE4184BD4FBA9AC87844D83DBB222C5` |
 | `HkmVirtualDisplay-1.0.3-win-x64.zip` | 23,688 bytes | `1A5F27306975A14BE6A82AEA02123B51F63D4BC904A3462C32CCDDC8273E1F42` |
 
 - Android signer cert SHA-256: `bdb64c7ebca00bf920996e01ceaa71fcaec8c1a8c8b5ac30fbfc481780b17db4` (APK Signature Scheme v2 & v3 verified)
-- Android package: `com.displayconsole.viewer` (`minSdk 24`, `targetSdk 34`, `versionCode 5`, `leanback-launchable-activity`, `banner`)
+- Android package: `com.displayconsole.viewer` (`minSdk 24`, `targetSdk 34`, `versionCode 6`, label `HKM Display Viewer`, `leanback-launchable-activity`, `banner`, `REQUEST_INSTALL_PACKAGES`)
 - Note: `HkmVirtualDisplay.dll` / `.cat` are dev/test-signed (`HkmVirtualDisplayDev.cer`); enable Test Signing (`bcdedit /set testsigning on` + reboot) before running `driver/scripts/install_driver.ps1`.
-- Note: No physical Android phone or Smart TV was attached during verification; on-device UI/D-pad testing remains pending.
+- Note: Physical phone/Smart TV installation, live `AudioTrack` / `waveOut` acoustic testing, and live Windows driver install remain pending on hardware.

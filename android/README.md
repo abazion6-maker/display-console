@@ -1,12 +1,12 @@
-# Display Viewer for Android & Smart TV
+# HKM Display Viewer for Android & Smart TV
 
-Companion Android phone, tablet, and Android/Smart TV viewer for **HKM DISPLAY CONSOLE**. It speaks the `display-console-1` protocol: newline-delimited JSON over TCP 29452 (auto-fallback port announced over UDP discovery on 29453), SHA-256 challenge-response (`sha256(salt + password)`), and base64-encoded JPEG frames with live RTT reporting (`ack_seq` / `rtt_ms`).
+Companion Android phone, tablet, and Android/Smart TV viewer for **HKM DISPLAY CONSOLE**. Supports high-speed binary JPEG framing (`0x02`, zero Base64), live 48 kHz stereo UDP PCM audio (`AudioTrack` low-latency mode), built-in APK auto-updates (`UpdateFileProvider`), and full Leanback/D-pad TV support.
 
-- **APK:** [`dist/DisplayViewer-1.0.4.apk`](dist/DisplayViewer-1.0.4.apk) (signed, ready to sideload on phones, tablets, and Android/Smart TV)
-- **Package:** `com.displayconsole.viewer` · version `1.0.4` (`versionCode 5`) · min Android 7.0 (API 24) · target API 34
-- **Permissions:** `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`
+- **APK:** [`dist/DisplayViewer-1.1.0.apk`](dist/DisplayViewer-1.1.0.apk) (signed, ready to sideload; updates itself in-app thereafter)
+- **Package:** `com.displayconsole.viewer` · version `1.1.0` (`versionCode 6`) · label **`HKM Display Viewer`** · min Android 7.0 (API 24) · target API 34
+- **Permissions:** `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `REQUEST_INSTALL_PACKAGES`
 
-![Display Viewer Android TV banner](docs/tv_banner.png)
+![HKM Display Viewer Android TV banner](docs/tv_banner.png)
 
 ## Features
 
@@ -33,7 +33,7 @@ android/
   scripts/make_icons.py   generates HKM Blue launcher icons + TV banner PNGs (Pillow)
   tools/ProtocolTest.java desktop JVM test for the protocol client
   keystore/display-viewer.jks   development signing key (alias/password: displayviewer)
-  dist/DisplayViewer-1.0.4.apk  signed APK (phone, tablet & Android/Smart TV)
+  dist/DisplayViewer-1.1.0.apk  signed APK (phone, tablet & Android/Smart TV)
 ```
 
 ## Build
@@ -61,7 +61,7 @@ java -cp tools\out ProtocolTest --discover --live "127.0.0.1:29452:"
 
 ## Install on a phone or Android / Smart TV
 
-Copy `dist/DisplayViewer-1.0.4.apk` to the device (or run `adb install dist/DisplayViewer-1.0.4.apk`), allow installation from unknown apps, open **Display Viewer** from the home screen or TV Leanback row, and connect using the address and optional access code shown on **HKM DISPLAY CONSOLE** -> **Connect Viewer**.
+Copy `dist/DisplayViewer-1.1.0.apk` to the device (or run `adb install dist/DisplayViewer-1.1.0.apk`), allow installation from unknown apps, open **HKM Display Viewer** from the home screen or TV Leanback row, and connect using the address and optional access code shown on **HKM DISPLAY CONSOLE** -> **Connect Viewer**.
 
 ## Verification note
 

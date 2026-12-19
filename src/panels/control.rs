@@ -381,7 +381,7 @@ pub fn ui(
         ui.add(
             egui::Label::new(
                 RichText::new(format!(
-                    "Launch Display Viewer on desktop or Android, scan for {host} or type {ip}, then connect. {pw}."
+                    "Launch HKM Display Viewer on desktop, Android, or Smart TV, scan for {host} or type {ip}, then connect. {pw}."
                 ))
                 .size(12.0)
                 .color(TEXT_SECONDARY),
@@ -402,7 +402,7 @@ pub fn ui(
             if accent_button(ui, "Open pairing guide").clicked() {
                 state.page = Page::ConnectViewer;
             }
-            if action_button(ui, "Launch Display Viewer").clicked() {
+            if action_button(ui, "Launch HKM Display Viewer").clicked() {
                 super::connect::open_viewer_app(state);
             }
             if action_button(ui, "Copy pairing info").clicked() {
@@ -411,6 +411,53 @@ pub fn ui(
                 state.notice = Some(Notice::ok("Connection details copied to the clipboard."));
             }
         });
+    });
+
+    ui.add_space(12.0);
+    section_header(ui, "VIDEO LATENCY & LIVE AUDIO");
+    card(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Latency profile:")
+                    .size(12.5)
+                    .color(TEXT_SECONDARY),
+            );
+            for p in crate::protocol::LatencyProfile::all() {
+                let sel = state.latency_profile == p;
+                if tab_button(ui, p.label(), sel).clicked() {
+                    state.latency_profile = p;
+                    state.control_message = Some(format!(
+                        "Stream profile switched to {} (binary zero-Base64 mode).",
+                        p.short_label()
+                    ));
+                }
+            }
+        });
+        ui.add_space(6.0);
+        let mut audio_on = state.audio_enabled;
+        let audio_trailing = if !audio_on {
+            "OFF"
+        } else if state.audio_capturing {
+            "Streaming 48 kHz UDP"
+        } else {
+            "ON (waiting for viewer)"
+        };
+        if toggle_row(
+            ui,
+            "Stream live PC system audio (WASAPI loopback -> UDP 48 kHz)",
+            &mut audio_on,
+            audio_trailing,
+        ) {
+            state.audio_enabled = audio_on;
+            state.control_message = Some(format!(
+                "Live system audio streaming {}.",
+                if audio_on { "enabled" } else { "disabled" }
+            ));
+        }
+        hint_text(
+            ui,
+            "Modern desktop & Android/TV viewers auto-negotiate binary JPEG frames (no Base64/JSON overhead) and 5 ms UDP PCM audio packets.",
+        );
     });
 
     ui.add_space(12.0);

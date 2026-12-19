@@ -183,7 +183,7 @@ fn render_history(ui: &mut Ui, state: &State) {
         if state.session_history.is_empty() {
             hint_text(
                 ui,
-                "No completed viewer sessions recorded yet. Connect a desktop or Android Display Viewer and disconnect to record a session entry.",
+                "No completed viewer sessions recorded yet. Connect a desktop, Android, or Smart TV HKM Display Viewer and disconnect to record a session entry.",
             );
             return;
         }
@@ -641,7 +641,7 @@ fn render_detail(
             );
             hint_text(
                 ui,
-                "Connect a desktop or Android Display Viewer, then click a device on the left to inspect live stream metrics.",
+                "Connect a desktop, Android, or Smart TV HKM Display Viewer, then click a device on the left to inspect live stream metrics.",
             );
         });
         return;

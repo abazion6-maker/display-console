@@ -2,18 +2,21 @@
 //! the TCP server (default port 29452 with auto-fallback), discovery
 //! announcements, shared screen capture streaming and update checking.
 
-use crate::protocol::{Message, MonitorInfo};
+use crate::audio::AudioHub;
+use crate::protocol::{
+    AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, BinaryPacket, LatencyProfile, Message, MonitorInfo,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "1.0.4";
+pub const APP_VERSION: &str = "1.1.0";
 
 /// Timestamp helper (YYYY-MM-DD HH:MM:SS local time).
 pub fn now_stamp() -> String {
@@ -250,6 +253,7 @@ pub struct UpdateInfo {
     pub release_url: String,
     pub console_asset_url: Option<String>,
     pub viewer_asset_url: Option<String>,
+    pub apk_asset_url: Option<String>,
 }
 
 /// Checks `version_url` for a newer release and resolves direct binary asset URLs
@@ -282,6 +286,9 @@ pub fn update_check(version_url: &str, local_version: &str) -> Result<Option<Upd
                     if api_info.viewer_asset_url.is_some() {
                         info.viewer_asset_url = api_info.viewer_asset_url;
                     }
+                    if api_info.apk_asset_url.is_some() {
+                        info.apk_asset_url = api_info.apk_asset_url;
+                    }
                 }
             }
         }
@@ -292,7 +299,7 @@ pub fn update_check(version_url: &str, local_version: &str) -> Result<Option<Upd
 /// Parse a `version.txt` or GitHub Releases JSON payload against `local_version`.
 pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInfo> {
     let trimmed = text.trim();
-    let (public, explicit_url, mut console_url, mut viewer_url) = if trimmed.starts_with('{') {
+    let (public, explicit_url, mut console_url, mut viewer_url, mut apk_url) = if trimmed.starts_with('{') {
         let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
         let tag = v
             .get("tag_name")
@@ -306,6 +313,7 @@ pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInf
             .map(|s| s.to_string());
         let mut c_url = None;
         let mut v_url = None;
+        let mut a_url = None;
         if let Some(assets) = v.get("assets").and_then(|a| a.as_array()) {
             for asset in assets {
                 let name = asset
@@ -321,12 +329,14 @@ pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInf
                     c_url = dl;
                 } else if name == "display-viewer.exe" && dl.is_some() {
                     v_url = dl;
+                } else if name.ends_with(".apk") && dl.is_some() {
+                    a_url = dl;
                 }
             }
         }
-        (extract_version(tag), url, c_url, v_url)
+        (extract_version(tag), url, c_url, v_url, a_url)
     } else {
-        (extract_version(trimmed), None, None, None)
+        (extract_version(trimmed), None, None, None, None)
     };
     if public.is_empty() {
         return None;
@@ -347,11 +357,17 @@ pub fn parse_update_payload(text: &str, local_version: &str) -> Option<UpdateInf
             "{RELEASES_PAGE_URL}/download/v{public}/display-viewer.exe"
         ));
     }
+    if apk_url.is_none() {
+        apk_url = Some(format!(
+            "{RELEASES_PAGE_URL}/download/v{public}/DisplayViewer-{public}.apk"
+        ));
+    }
     Some(UpdateInfo {
         version: public,
         release_url,
         console_asset_url: console_url,
         viewer_asset_url: viewer_url,
+        apk_asset_url: apk_url,
     })
 }
 
@@ -462,22 +478,23 @@ pub fn write_updater_script(
     std::fs::write(script_path, script).map_err(|e| format!("write updater script: {e}"))
 }
 
-/// Write and spawn the detached self-update helper so replacing the running EXE succeeds.
-pub fn launch_updater_and_apply(
-    new_console_exe: &std::path::Path,
-    new_viewer_exe: Option<&std::path::Path>,
+/// Write and spawn a detached self-update helper so replacing the running EXE succeeds.
+pub fn launch_self_updater(
+    new_exe: &std::path::Path,
+    extra_viewer_exe: Option<&std::path::Path>,
+    script_name: &str,
 ) -> Result<(), String> {
     let current_exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let script_path = new_console_exe
+    let script_path = new_exe
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
-        .join("apply_hkm_update.cmd");
+        .join(script_name);
     write_updater_script(
         &script_path,
         std::process::id(),
         &current_exe,
-        new_console_exe,
-        new_viewer_exe,
+        new_exe,
+        extra_viewer_exe,
     )?;
     let mut cmd = std::process::Command::new("cmd.exe");
     cmd.args(["/C", &script_path.to_string_lossy()]);
@@ -491,6 +508,14 @@ pub fn launch_updater_and_apply(
     cmd.spawn()
         .map_err(|e| format!("spawn updater script: {e}"))?;
     Ok(())
+}
+
+/// Write and spawn the detached console self-update helper so replacing the running EXE succeeds.
+pub fn launch_updater_and_apply(
+    new_console_exe: &std::path::Path,
+    new_viewer_exe: Option<&std::path::Path>,
+) -> Result<(), String> {
+    launch_self_updater(new_console_exe, new_viewer_exe, "apply_hkm_update.cmd")
 }
 
 // ---------------------------------------------------------------------------
@@ -645,7 +670,7 @@ pub fn compare_versions(a: &str, b: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Shared screen capture cache (captures and encodes once per frame tick)
+// Shared screen capture cache (captures, scales, and encodes once per tick)
 // ---------------------------------------------------------------------------
 
 struct CachedFrame {
@@ -655,13 +680,41 @@ struct CachedFrame {
     monitor_name: String,
     width: u32,
     height: u32,
-    jpeg_len: usize,
-    b64: Arc<String>,
+    signature: u64,
+    jpeg: Arc<Vec<u8>>,
+    b64: Mutex<Option<Arc<String>>>,
+}
+
+impl CachedFrame {
+    fn base64(&self) -> Arc<String> {
+        let mut guard = self.b64.lock().unwrap();
+        if let Some(existing) = guard.as_ref() {
+            return existing.clone();
+        }
+        let enc = Arc::new(base64_encode(&self.jpeg));
+        *guard = Some(enc.clone());
+        enc
+    }
 }
 
 struct FrameBroadcaster {
     seq: AtomicU64,
-    caches: Mutex<HashMap<u32, CachedFrame>>,
+    caches: Mutex<HashMap<(u32, u8), Arc<CachedFrame>>>,
+    rgb_scratch: Mutex<Vec<u8>>,
+}
+
+/// Fast sampled FNV-1a signature to detect unchanged frames without scanning every byte.
+fn frame_signature(raw: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let step = (raw.len() / 2048).max(16);
+    let mut i = 0;
+    while i < raw.len() {
+        h ^= raw[i] as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+        i += step;
+    }
+    h ^= raw.len() as u64;
+    h
 }
 
 impl FrameBroadcaster {
@@ -669,67 +722,101 @@ impl FrameBroadcaster {
         Self {
             seq: AtomicU64::new(0),
             caches: Mutex::new(HashMap::new()),
+            rgb_scratch: Mutex::new(Vec::new()),
         }
     }
 
     fn next_frame(
         &self,
         monitor_id: Option<u32>,
+        profile: LatencyProfile,
         last_sent_seq: u64,
-    ) -> Result<(u32, String, u64, u32, u32, usize, Arc<String>), String> {
-        let key = monitor_id.unwrap_or(0);
+    ) -> Result<(u32, String, u64, u32, u32, Arc<Vec<u8>>, Arc<CachedFrame>), String> {
+        let key = (monitor_id.unwrap_or(0), profile.as_u8());
+        let ttl = Duration::from_millis(profile.tick_ms().max(12));
         {
             let guard = self.caches.lock().unwrap();
             if let Some(cached) = guard.get(&key) {
-                if cached.seq > last_sent_seq
-                    && cached.captured_at.elapsed() < Duration::from_millis(33)
-                {
+                if cached.seq > last_sent_seq && cached.captured_at.elapsed() < ttl {
                     return Ok((
                         cached.monitor_id,
                         cached.monitor_name.clone(),
                         cached.seq,
                         cached.width,
                         cached.height,
-                        cached.jpeg_len,
-                        cached.b64.clone(),
+                        cached.jpeg.clone(),
+                        cached.clone(),
                     ));
                 }
             }
         }
 
-        let (actual_id, actual_name, img) = capture_monitor(monitor_id)?;
+        let (actual_id, actual_name, raw_img) = capture_monitor(monitor_id)?;
+        let (orig_w, orig_h) = (raw_img.width(), raw_img.height());
+        let max_w = profile.max_width();
+        let img = if max_w > 0 && orig_w > max_w {
+            let nh = ((orig_h as u64 * max_w as u64) / orig_w.max(1) as u64).max(1) as u32;
+            image::imageops::resize(&raw_img, max_w, nh, image::imageops::FilterType::Nearest)
+        } else {
+            raw_img
+        };
         let (w, h) = (img.width(), img.height());
-        let jpeg = jpeg_bytes(&img, 80);
-        let jpeg_len = jpeg.len();
-        let b64 = Arc::new(base64_encode(&jpeg));
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let now = Instant::now();
+        let sig = frame_signature(img.as_raw());
 
-        let mut guard = self.caches.lock().unwrap();
-        let entry = CachedFrame {
+        // Reuse the previous encoded JPEG if the frame hasn't visually changed within 120 ms.
+        {
+            let guard = self.caches.lock().unwrap();
+            if let Some(prev) = guard.get(&key) {
+                if prev.signature == sig
+                    && prev.width == w
+                    && prev.height == h
+                    && prev.captured_at.elapsed() < Duration::from_millis(120)
+                {
+                    let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+                    let clone = Arc::new(CachedFrame {
+                        seq,
+                        captured_at: Instant::now(),
+                        monitor_id: actual_id,
+                        monitor_name: actual_name.clone(),
+                        width: w,
+                        height: h,
+                        signature: sig,
+                        jpeg: prev.jpeg.clone(),
+                        b64: Mutex::new(prev.b64.lock().unwrap().clone()),
+                    });
+                    drop(guard);
+                    let mut wguard = self.caches.lock().unwrap();
+                    wguard.insert(key, clone.clone());
+                    return Ok((actual_id, actual_name, seq, w, h, clone.jpeg.clone(), clone));
+                }
+            }
+        }
+
+        let jpeg = {
+            let mut scratch = self.rgb_scratch.lock().unwrap();
+            jpeg_bytes_with_scratch(&img, profile.jpeg_quality(), &mut scratch)
+        };
+        let jpeg_arc = Arc::new(jpeg);
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let entry = Arc::new(CachedFrame {
             seq,
-            captured_at: now,
+            captured_at: Instant::now(),
             monitor_id: actual_id,
             monitor_name: actual_name.clone(),
             width: w,
             height: h,
-            jpeg_len,
-            b64: b64.clone(),
-        };
-        guard.insert(key, CachedFrame {
-            seq: entry.seq,
-            captured_at: entry.captured_at,
-            monitor_id: entry.monitor_id,
-            monitor_name: entry.monitor_name.clone(),
-            width: entry.width,
-            height: entry.height,
-            jpeg_len: entry.jpeg_len,
-            b64: entry.b64.clone(),
+            signature: sig,
+            jpeg: jpeg_arc.clone(),
+            b64: Mutex::new(None),
         });
-        if actual_id != key {
-            guard.insert(actual_id, entry);
+
+        let mut guard = self.caches.lock().unwrap();
+        guard.insert(key, entry.clone());
+        let actual_key = (actual_id, profile.as_u8());
+        if actual_key != key {
+            guard.insert(actual_key, entry.clone());
         }
-        Ok((actual_id, actual_name, seq, w, h, jpeg_len, b64))
+        Ok((actual_id, actual_name, seq, w, h, jpeg_arc, entry))
     }
 }
 
@@ -825,6 +912,10 @@ pub struct ServerHandle {
     pub default_monitor: Arc<AtomicU32>,
     /// Per-viewer capture monitor overrides (client_id -> monitor_id; 0/absent = follow default).
     pub client_monitors: Arc<Mutex<HashMap<String, u32>>>,
+    /// Streaming latency vs sharpness preset (0 = UltraLow, 1 = Balanced, 2 = Sharp).
+    pub latency_profile: Arc<AtomicU8>,
+    /// Shared WASAPI loopback audio streaming hub.
+    pub audio_hub: Arc<AudioHub>,
     /// Actual TCP port bound by the listener (may differ from preferred when auto-switched).
     pub bound_port: u16,
     /// Set when the preferred port was already occupied and startup auto-switched.
@@ -835,6 +926,7 @@ impl ServerHandle {
     pub fn stop(&self) {
         self.stop.store(1, Ordering::Relaxed);
         self.online.store(0, Ordering::Relaxed);
+        self.audio_hub.stop();
         crate::protocol::set_bound_tcp_port(0);
         let mut s = self.shared.inner.lock().unwrap();
         s.running = false;
@@ -858,6 +950,15 @@ impl ServerHandle {
     }
     pub fn set_default_monitor(&self, monitor_id: u32) {
         self.default_monitor.store(monitor_id, Ordering::Relaxed);
+    }
+    pub fn set_latency_profile(&self, profile: LatencyProfile) {
+        self.latency_profile.store(profile.as_u8(), Ordering::Relaxed);
+    }
+    pub fn set_audio_enabled(&self, on: bool) {
+        self.audio_hub.set_enabled(on);
+    }
+    pub fn audio_capturing(&self) -> bool {
+        self.audio_hub.is_capturing()
     }
     pub fn set_client_monitor(&self, client_id: &str, monitor_id: u32) {
         let mut map = self.client_monitors.lock().unwrap();
@@ -930,6 +1031,8 @@ pub fn start_server_with_config(
     let require_password = Arc::new(AtomicU64::new(if initial_require_password { 1 } else { 0 }));
     let default_monitor = Arc::new(AtomicU32::new(0));
     let client_monitors: Arc<Mutex<HashMap<String, u32>>> = Arc::new(Mutex::new(HashMap::new()));
+    let latency_profile = Arc::new(AtomicU8::new(LatencyProfile::UltraLow.as_u8()));
+    let audio_hub = Arc::new(AudioHub::new(true));
     {
         let mut s = shared.inner.lock().unwrap();
         s.running = true;
@@ -944,6 +1047,8 @@ pub fn start_server_with_config(
         password: password.clone(),
         default_monitor: default_monitor.clone(),
         client_monitors: client_monitors.clone(),
+        latency_profile: latency_profile.clone(),
+        audio_hub: audio_hub.clone(),
         bound_port,
         auto_switched_from,
     };
@@ -969,6 +1074,8 @@ pub fn start_server_with_config(
                         let require_password = require_password.clone();
                         let default_monitor = default_monitor.clone();
                         let client_monitors = client_monitors.clone();
+                        let latency_profile = latency_profile.clone();
+                        let audio_hub = audio_hub.clone();
                         thread::Builder::new()
                             .name("viewer-conn".into())
                             .spawn(move || {
@@ -983,6 +1090,8 @@ pub fn start_server_with_config(
                                     require_password,
                                     default_monitor,
                                     client_monitors,
+                                    latency_profile,
+                                    audio_hub,
                                 ) {
                                     eprintln!("viewer connection ended: {e}");
                                 }
@@ -990,7 +1099,7 @@ pub fn start_server_with_config(
                             .ok();
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(40));
+                        thread::sleep(Duration::from_millis(20));
                     }
                     Err(_) => break,
                 }
@@ -1052,6 +1161,7 @@ enum ReaderEvent {
 
 struct SessionGuard {
     shared: ServerShared,
+    audio_hub: Arc<AudioHub>,
     client_id: String,
     description: String,
     os: String,
@@ -1066,6 +1176,7 @@ impl Drop for SessionGuard {
         if !self.active {
             return;
         }
+        self.audio_hub.remove_target(&self.client_id);
         let mut s = self.shared.inner.lock().unwrap();
         s.viewers.remove(&self.client_id);
         s.disconnected.push(DisconnectedEvent {
@@ -1086,20 +1197,33 @@ fn write_line(msg: &Message, w: &mut dyn Write) -> Result<(), String> {
     w.flush().map_err(|e| e.to_string())
 }
 
+fn write_control(binary_mode: bool, msg: &Message, w: &mut dyn Write) -> Result<(), String> {
+    if binary_mode {
+        crate::protocol::write_binary_json(w, msg).map_err(|e| e.to_string())
+    } else {
+        write_line(msg, w)
+    }
+}
+
 fn check_stop_or_rx(
     stop: &AtomicU64,
     online: &AtomicU64,
+    binary_mode: bool,
     stream: &mut TcpStream,
     rx: &mpsc::Receiver<ReaderEvent>,
-    sent_times: &VecDeque<(u64, Instant)>,
-    last_rtt_ms: &mut f32,
+    last_rtt_bits: &AtomicU32,
     shared: &ServerShared,
     cid: &str,
+    peer_ip: IpAddr,
+    viewer_audio_port: u16,
+    audio_hub: &AudioHub,
+    latency_profile: &AtomicU8,
     client_monitors: &Mutex<HashMap<String, u32>>,
     guard: &mut SessionGuard,
 ) -> bool {
     if stop.load(Ordering::Relaxed) != 0 || online.load(Ordering::Relaxed) == 0 {
-        let _ = write_line(
+        let _ = write_control(
+            binary_mode,
             &Message::Bye {
                 reason: "Console server stopped.".to_string(),
             },
@@ -1127,6 +1251,19 @@ fn check_stop_or_rx(
                     map.insert(cid.to_string(), monitor_id);
                 }
             }
+            ReaderEvent::Msg(Message::SetAudio { enabled }) => {
+                if enabled && viewer_audio_port > 0 {
+                    audio_hub.register_target(cid, SocketAddr::new(peer_ip, viewer_audio_port));
+                } else {
+                    audio_hub.remove_target(cid);
+                }
+            }
+            ReaderEvent::Msg(Message::SetLatencyProfile { profile }) => {
+                latency_profile.store(
+                    LatencyProfile::from_code(&profile).as_u8(),
+                    Ordering::Relaxed,
+                );
+            }
             ReaderEvent::Msg(Message::Stats {
                 latency_ms,
                 frames_received,
@@ -1134,16 +1271,17 @@ fn check_stop_or_rx(
                 ack_seq,
                 ..
             }) => {
-                if ack_seq > 0 {
-                    if let Some((_, sent_at)) = sent_times.iter().find(|(s, _)| *s == ack_seq) {
-                        *last_rtt_ms = sent_at.elapsed().as_secs_f32() * 1000.0;
-                    }
+                let measured = f32::from_bits(last_rtt_bits.load(Ordering::Relaxed));
+                let rtt = if ack_seq > 0 && measured > 0.0 {
+                    measured
                 } else if latency_ms > 0.0 {
-                    *last_rtt_ms = latency_ms;
-                }
+                    latency_ms
+                } else {
+                    measured
+                };
                 let mut s = shared.inner.lock().unwrap();
                 if let Some(v) = s.viewers.get_mut(cid) {
-                    v.latency_ms = *last_rtt_ms;
+                    v.latency_ms = rtt;
                     v.frames = frames_received.max(v.frames);
                     v.bytes = bytes_received.max(v.bytes);
                     v.last_seen = Instant::now();
@@ -1183,9 +1321,9 @@ fn handle_connection(
     require_password: Arc<AtomicU64>,
     default_monitor: Arc<AtomicU32>,
     client_monitors: Arc<Mutex<HashMap<String, u32>>>,
+    latency_profile: Arc<AtomicU8>,
+    audio_hub: Arc<AudioHub>,
 ) -> Result<(), String> {
-    // On Windows, accepted sockets inherit the listener's non-blocking mode;
-    // switch to blocking with timeouts for the handshake.
     stream.set_nonblocking(false).map_err(|e| e.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(15)))
@@ -1201,21 +1339,23 @@ fn handle_connection(
         .unwrap_or_default();
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
 
-    // Expect Hello.
+    // Expect Hello (always JSON line for backward compatibility).
     let mut first = String::new();
     reader
         .read_line(&mut first)
         .map_err(|e| format!("read hello: {e}"))?;
     let hello: Message =
         crate::protocol::decode(first.trim()).ok_or_else(|| "bad hello".to_string())?;
-    let (cid, desc, os, hello_monitor_id) = match hello {
+    let (cid, desc, os, hello_monitor_id, binary_mode, viewer_audio_port) = match hello {
         Message::Hello {
             client_id,
             description,
             os,
             monitor_id,
+            binary_frames,
+            audio_port,
             ..
-        } => (client_id, description, os, monitor_id),
+        } => (client_id, description, os, monitor_id, binary_frames, audio_port),
         _ => return Err("expected hello".to_string()),
     };
 
@@ -1283,7 +1423,8 @@ fn handle_connection(
         map.entry(cid.clone()).or_insert(req_mid);
     }
 
-    // Session parameters including available host monitors (primary + extended).
+    // Session parameters including available host monitors, binary video & UDP audio flags.
+    let profile_now = LatencyProfile::from_u8(latency_profile.load(Ordering::Relaxed));
     let monitors = list_monitors();
     let target_mid = resolve_target_monitor(&cid, &client_monitors, &default_monitor);
     let active_mon = target_mid
@@ -1291,11 +1432,15 @@ fn handle_connection(
         .or_else(|| monitors.iter().find(|m| m.is_primary))
         .or_else(|| monitors.first());
     let (mut active_mid, mut active_mname, w, h, fps) = if let Some(m) = active_mon {
-        (m.id, m.name.clone(), m.width, m.height, 30u32)
+        (m.id, m.name.clone(), m.width, m.height, profile_now.target_fps())
     } else {
-        let (pw, ph, pfps) = session_geometry();
-        (0, "Primary".to_string(), pw, ph, pfps)
+        let (pw, ph, _pfps) = session_geometry();
+        (0, "Primary".to_string(), pw, ph, profile_now.target_fps())
     };
+    let audio_active = audio_hub.is_enabled() && viewer_audio_port > 0;
+    if audio_active {
+        audio_hub.register_target(&cid, SocketAddr::new(addr.ip(), viewer_audio_port));
+    }
     write_line(
         &Message::Session {
             wall_index: None,
@@ -1304,6 +1449,11 @@ fn handle_connection(
             fps,
             monitor_id: if active_mid > 0 { Some(active_mid) } else { None },
             monitors: monitors.clone(),
+            binary_frames: binary_mode,
+            audio_enabled: audio_active,
+            audio_rate: AUDIO_SAMPLE_RATE,
+            audio_channels: AUDIO_CHANNELS,
+            latency_profile: profile_now.code().to_string(),
         },
         &mut stream,
     )?;
@@ -1334,6 +1484,7 @@ fn handle_connection(
 
     let mut guard = SessionGuard {
         shared: shared.clone(),
+        audio_hub: audio_hub.clone(),
         client_id: cid.clone(),
         description: desc,
         os,
@@ -1343,9 +1494,14 @@ fn handle_connection(
         active: true,
     };
 
-    // Dedicated non-stalling reader thread so the frame loop never blocks on recv().
+    // Dedicated non-stalling reader thread with instant RTT timestamp matching.
     let reader_stop = Arc::new(AtomicBool::new(false));
     let reader_stop_bg = reader_stop.clone();
+    let sent_times: Arc<Mutex<VecDeque<(u64, Instant)>>> =
+        Arc::new(Mutex::new(VecDeque::with_capacity(128)));
+    let sent_times_bg = sent_times.clone();
+    let last_rtt_bits = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+    let last_rtt_bg = last_rtt_bits.clone();
     let _ = reader
         .get_ref()
         .set_read_timeout(Some(Duration::from_millis(500)));
@@ -1355,18 +1511,39 @@ fn handle_connection(
         .spawn(move || {
             let mut br = reader;
             while !reader_stop_bg.load(Ordering::Relaxed) {
-                let mut line = String::new();
-                match br.read_line(&mut line) {
-                    Ok(0) => {
+                let maybe_msg = if binary_mode {
+                    match crate::protocol::read_binary_packet(&mut br) {
+                        Ok(Some(BinaryPacket::Json(msg))) => Ok(Some(msg)),
+                        Ok(Some(_)) => continue,
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    let mut line = String::new();
+                    match br.read_line(&mut line) {
+                        Ok(0) => Ok(None),
+                        Ok(_) => Ok(crate::protocol::decode(line.trim())),
+                        Err(e) => Err(e),
+                    }
+                };
+                match maybe_msg {
+                    Ok(None) => {
                         let _ = rx_tx.send(ReaderEvent::Eof("Error: Connection Loss".to_string()));
                         break;
                     }
-                    Ok(_) => {
-                        if let Some(msg) = crate::protocol::decode(line.trim()) {
-                            let is_bye = matches!(msg, Message::Bye { .. });
-                            if rx_tx.send(ReaderEvent::Msg(msg)).is_err() || is_bye {
-                                break;
+                    Ok(Some(msg)) => {
+                        if let Message::Stats { ack_seq, .. } = &msg {
+                            if *ack_seq > 0 {
+                                let map = sent_times_bg.lock().unwrap();
+                                if let Some((_, sent_at)) = map.iter().find(|(s, _)| *s == *ack_seq) {
+                                    let rtt = sent_at.elapsed().as_secs_f32() * 1000.0;
+                                    last_rtt_bg.store(rtt.to_bits(), Ordering::Relaxed);
+                                }
                             }
+                        }
+                        let is_bye = matches!(msg, Message::Bye { .. });
+                        if rx_tx.send(ReaderEvent::Msg(msg)).is_err() || is_bye {
+                            break;
                         }
                     }
                     Err(e)
@@ -1387,24 +1564,27 @@ fn handle_connection(
     let mut frames_sent = 0u64;
     let mut total_bytes = 0u64;
     let mut last_seq = 0u64;
-    let mut last_rtt_ms = 0.0f32;
-    let mut sent_times: VecDeque<(u64, Instant)> = VecDeque::with_capacity(128);
     let mut win_start = Instant::now();
     let mut win_bytes = 0u64;
     let mut win_frames = 0u64;
     let mut current_bps = 0u64;
     let mut current_fps = 0.0f32;
+    let peer_ip = addr.ip();
 
     loop {
         if check_stop_or_rx(
             &stop,
             &online,
+            binary_mode,
             &mut stream,
             &rx,
-            &sent_times,
-            &mut last_rtt_ms,
+            &last_rtt_bits,
             &shared,
             &cid,
+            peer_ip,
+            viewer_audio_port,
+            &audio_hub,
+            &latency_profile,
             &client_monitors,
             &mut guard,
         ) {
@@ -1412,24 +1592,31 @@ fn handle_connection(
         }
 
         let desired_mid = resolve_target_monitor(&cid, &client_monitors, &default_monitor);
+        let cur_profile = LatencyProfile::from_u8(latency_profile.load(Ordering::Relaxed));
         let frame_start = Instant::now();
-        let Ok((cap_mid, cap_name, seq, fw, fh, jpeg_len, b64)) =
-            broadcaster.next_frame(desired_mid, last_seq)
+        let Ok((cap_mid, cap_name, seq, fw, fh, jpeg, cached)) =
+            broadcaster.next_frame(desired_mid, cur_profile, last_seq)
         else {
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(60));
             continue;
         };
         if cap_mid != active_mid {
             active_mid = cap_mid;
             active_mname = cap_name.clone();
-            let _ = write_line(
+            let _ = write_control(
+                binary_mode,
                 &Message::Session {
                     wall_index: None,
                     width: fw,
                     height: fh,
-                    fps: 30,
+                    fps: cur_profile.target_fps(),
                     monitor_id: Some(active_mid),
                     monitors: list_monitors(),
+                    binary_frames: binary_mode,
+                    audio_enabled: audio_hub.is_enabled() && viewer_audio_port > 0,
+                    audio_rate: AUDIO_SAMPLE_RATE,
+                    audio_channels: AUDIO_CHANNELS,
+                    latency_profile: cur_profile.code().to_string(),
                 },
                 &mut stream,
             );
@@ -1439,31 +1626,46 @@ fn handle_connection(
         if check_stop_or_rx(
             &stop,
             &online,
+            binary_mode,
             &mut stream,
             &rx,
-            &sent_times,
-            &mut last_rtt_ms,
+            &last_rtt_bits,
             &shared,
             &cid,
+            peer_ip,
+            viewer_audio_port,
+            &audio_hub,
+            &latency_profile,
             &client_monitors,
             &mut guard,
         ) {
             break;
         }
 
-        if sent_times.len() >= 128 {
-            sent_times.pop_front();
+        {
+            let mut st = sent_times.lock().unwrap();
+            if st.len() >= 128 {
+                st.pop_front();
+            }
+            st.push_back((seq, Instant::now()));
         }
-        sent_times.push_back((seq, Instant::now()));
 
-        if let Err(e) = write_line(
-            &Message::Frame {
-                seq,
-                jpeg_b64: (*b64).clone(),
-                rtt_ms: last_rtt_ms,
-            },
-            &mut stream,
-        ) {
+        let rtt_now = f32::from_bits(last_rtt_bits.load(Ordering::Relaxed));
+        let send_res = if binary_mode {
+            crate::protocol::write_binary_video(&mut stream, seq, rtt_now, &jpeg)
+                .map_err(|e| e.to_string())
+        } else {
+            let b64 = cached.base64();
+            write_line(
+                &Message::Frame {
+                    seq,
+                    jpeg_b64: (*b64).clone(),
+                    rtt_ms: rtt_now,
+                },
+                &mut stream,
+            )
+        };
+        if let Err(e) = send_res {
             guard.reason = "Error: Connection Loss".to_string();
             drop(guard);
             reader_stop.store(true, Ordering::Relaxed);
@@ -1474,6 +1676,7 @@ fn handle_connection(
             return Err(e);
         }
 
+        let jpeg_len = jpeg.len();
         frames_sent += 1;
         total_bytes += jpeg_len as u64;
         win_frames += 1;
@@ -1506,7 +1709,7 @@ fn handle_connection(
             }
         }
 
-        let target = Duration::from_millis(33);
+        let target = Duration::from_millis(cur_profile.tick_ms());
         let used = frame_start.elapsed();
         if used < target {
             thread::sleep(target - used);
@@ -1631,18 +1834,29 @@ pub fn primary_resolution() -> (u32, u32) {
     (1920, 1080)
 }
 
-/// Encode an RGBA image as JPEG bytes without cloning the full RGBA buffer.
-pub fn jpeg_bytes(img: &image::RgbaImage, quality: u8) -> Vec<u8> {
+/// Encode an RGBA image as JPEG bytes using a caller-owned reusable RGB buffer.
+pub fn jpeg_bytes_with_scratch(img: &image::RgbaImage, quality: u8, rgb: &mut Vec<u8>) -> Vec<u8> {
     let (w, h) = (img.width(), img.height());
     let raw = img.as_raw();
-    let mut rgb = vec![0u8; (w as usize) * (h as usize) * 3];
-    for (src, dst) in raw.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
-        dst.copy_from_slice(&src[..3]);
+    let needed = (w as usize) * (h as usize) * 3;
+    if rgb.len() != needed {
+        rgb.resize(needed, 0);
     }
-    let mut out = Vec::new();
+    for (src, dst) in raw.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+        dst[0] = src[0];
+        dst[1] = src[1];
+        dst[2] = src[2];
+    }
+    let mut out = Vec::with_capacity(needed / 12);
     let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-    let _ = enc.encode(&rgb, w, h, image::ExtendedColorType::Rgb8);
+    let _ = enc.encode(rgb, w, h, image::ExtendedColorType::Rgb8);
     out
+}
+
+/// Encode an RGBA image as JPEG bytes without cloning the full RGBA buffer.
+pub fn jpeg_bytes(img: &image::RgbaImage, quality: u8) -> Vec<u8> {
+    let mut scratch = Vec::new();
+    jpeg_bytes_with_scratch(img, quality, &mut scratch)
 }
 
 /// Minimal base64 encoder.
